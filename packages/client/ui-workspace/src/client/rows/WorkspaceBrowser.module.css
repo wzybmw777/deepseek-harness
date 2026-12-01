@@ -455,6 +455,41 @@
 
 /* Initial Workspace browser load: compact rows on the same pulse, sized for
    the sidebar's 32–34px tree rows rather than the 48px search-result row. */
+.listUnavailable {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 9px 10px;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.listRetryButton {
+  align-self: flex-start;
+  padding: 4px 12px;
+  border: 1px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md, 12px);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.listRetryButton:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .listRetryButton:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
 .loadingList {
   display: flex;
   flex-direction: column;

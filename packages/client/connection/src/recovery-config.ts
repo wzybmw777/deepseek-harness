@@ -42,3 +42,16 @@ export function resolveConnectionConfig(config: unknown = {}): Required<Connecti
   }
   return resolved
 }
+
+/**
+ * Delay before one retry on the recovery schedule, with 50-100% jitter.
+ * Consumers that retry a logical request over the same Connection reuse this
+ * instead of hardcoding a second set of timings.
+ * @param config - resolved recovery timing.
+ * @param attempt - 1-based number of the attempt that just failed.
+ * @returns a delay in milliseconds within `[cap / 2, cap]`.
+ */
+export function connectionBackoffDelayMs(config: Required<ConnectionRecoveryConfig>, attempt: number): number {
+  const cap = Math.min(config.backoffMaxMs, config.backoffBaseMs * config.backoffFactor ** Math.max(0, attempt - 1))
+  return cap / 2 + Math.random() * (cap / 2)
+}

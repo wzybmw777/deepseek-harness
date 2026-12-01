@@ -10,6 +10,7 @@ import {
   createSnapshotStore, notifySubscribers, type ObservableSnapshot, type SnapshotStore,
 } from '@deepseek-ai/dsh-client-store'
 import type { RemoteFailure, RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
+import type { ConnectionRecoveryConfig } from '@deepseek-ai/dsh-client-connection/client'
 import type { SessionEventSource } from '../contract/events.ts'
 import type { SessionFace } from '../contract/session.ts'
 import type {
@@ -65,6 +66,12 @@ export interface SessionListState {
   byId: Record<SessionId, SessionSummary>
   /** Arrival lifecycle projected 1:1 from the manager snapshot (see SessionListPhase): empty-with-ready means "truly no sessions". */
   phase: SessionListPhase
+  /**
+   * Terminal list-pull failure, cleared as soon as a new pull starts. Absent
+   * means no pull has failed; a surface must then render loading (phase
+   * `pending`) or the rows (`phase` `ready`), never an unexplained blank.
+   */
+  error?: RemoteFailure | null
   /** Shared projection values and explicit-read state, including unopened Sessions. */
   projectionsBySession: Readonly<Record<SessionId, SessionProjectionSnapshot>>
 }
@@ -278,14 +285,16 @@ export class ClientSessions implements ISessions {
   /**
    * @param ctx - client root context (scope fibers mount under it).
    * @param remote - generated Remote namespaces shared with every Session.
+   * @param recovery - connection recovery timing reused for list-pull retries.
    */
   constructor(
     private readonly rootCtx: Context,
     remote: SessionRemotes,
+    recovery: ConnectionRecoveryConfig = {},
   ) {
-    this.manager = new SessionManager(remote)
+    this.manager = new SessionManager(remote, recovery)
     this.list = createSnapshotStore<SessionListState>({
-      ids: [], byId: {}, phase: 'pending', projectionsBySession: {},
+      ids: [], byId: {}, phase: 'pending', projectionsBySession: {}, error: null,
     })
     const disposeManagerProjection = this.manager.subscribe(() => { this.projectList() })
     rootCtx.effect(() => async () => {
@@ -659,7 +668,7 @@ export class ClientSessions implements ISessions {
   private projectList(): void {
     const previousById = this.list.getSnapshot().byId
     const {
-      items, phase, projectionsBySession,
+      items, phase, projectionsBySession, error,
     } = this.manager.getListSnapshot()
     const ids: SessionId[] = []
     const byId: Record<SessionId, SessionSummary> = {}
@@ -728,7 +737,7 @@ export class ClientSessions implements ISessions {
         ...(title === undefined ? {} : { title, displayTitle: title }),
       }
     }
-    this.list.set({ ids, byId, phase, projectionsBySession })
+    this.list.set({ ids, byId, phase, projectionsBySession, error })
   }
 
   private startScopeDrop(

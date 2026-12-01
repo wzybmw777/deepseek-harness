@@ -330,6 +330,25 @@ function LoadingSessions({ t }: Pick<SessionTreeProps, 't'>) {
   )
 }
 
+/**
+ * The list's terminal failure state: the catalog could not be pulled even
+ * after the retry budget, so the region offers the one recovery it has.
+ * @param props - locale seat and the recovery action.
+ * @returns the failure block.
+ */
+function ListUnavailable({ onRetry, t }: { onRetry: () => void } & Pick<SessionTreeProps, 't'>) {
+  return (
+    <div className={clsx(css.treeBody, css.wide)} role="alert">
+      <div className={css.listUnavailable}>
+        <span>{t('sessions.unavailable')}</span>
+        <button type="button" className={css.listRetryButton} onClick={onRetry}>
+          {t('sessions.retry')}
+        </button>
+      </div>
+    </div>
+  )
+}
+
 /** The scrolling session tree; unmounting drops the sessions subscription and the session watermarks. */
 function SessionTree({
   list, useSessionStatus, startSession, open, workspaces, ungroupedSessionIds,
@@ -934,6 +953,7 @@ export function WorkspaceBrowser({
   deleteWorkspace,
   insertWorkspaceBefore,
   unarchiveSession,
+  retrySessionList,
   createWorkspace,
   searchSessions,
   searchResultLimit,
@@ -968,7 +988,10 @@ export function WorkspaceBrowser({
   )
   const workspacePhase = useWorkspaces(state => state.phase)
   const workspaceStreamState = useWorkspaces(state => state.state)
-  const initialLoading = list.phase === 'pending' || workspacePhase === 'pending'
+  // A terminal pull failure owns the region: rows may be stale, so the banner
+  // stays visible above them until a new pull starts and clears the error.
+  const listFailed = (list.error ?? null) !== null
+  const initialLoading = !listFailed && (list.phase === 'pending' || workspacePhase === 'pending')
   const archivedSessionIds = useWorkspaces(state => state.archivedSessionIds)
   const pinnedSessionIds = useWorkspaces(state => state.pinnedSessionIds)
   // Live occupancy of this surface's directory-flow hole (the same source the
@@ -1377,6 +1400,7 @@ export function WorkspaceBrowser({
       {/* Always-mounted seat keeps the region's flex slot while the list
           itself is wide-only. */}
       <div ref={wide ? bindScrollerRef : undefined} className={css.listArea} data-sidebar-list-area="">
+        {wide && listFailed && <ListUnavailable t={t} onRetry={retrySessionList} />}
         {wide && (normalizedQuery !== ''
           ? (
             <SearchResults
@@ -1397,62 +1421,64 @@ export function WorkspaceBrowser({
           )
           : initialLoading
             ? <LoadingSessions t={t} />
-            : groupBy === 'flat'
-              ? (
-                <FlatList
-                  useSessionAccess={useSessionAccess}
-                  usePanelInfo={usePanelInfo}
-                  list={list}
-                  sessionIds={orderedFlatSessionIds}
-                  rowState={rowState}
-                  onLeaveArchivedOnly={leaveArchivedOnly}
-                  workspaceReady={workspaceReady}
-                  animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
-                  useSessionStatus={useSessionStatus}
-                  open={guardedOpen}
-                  onSessionRenameRequest={requestSessionRename}
-                  renderSlot={renderSlot}
-                  renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
-                  useContextMenuTarget={useContextMenuTarget}
-                  setSessionOrder={saveSessionOrder}
-                  revealSessionId={revealSessionId}
-                  onSessionRevealed={acknowledgeSessionReveal}
-                  home={home}
-                  t={t}
-                />
-              )
-              : (
-                <SessionTree
-                  useRemoteAccess={useRemoteAccess}
-                  useSessionAccess={useSessionAccess}
-                  useWorkspaceAccess={useWorkspaceAccess}
-                  usePanelInfo={usePanelInfo}
-                  list={list}
-                  shortcuts={shortcuts}
-                  useSessionStatus={useSessionStatus}
-                  onSessionRenameRequest={requestSessionRename}
-                  renderSlot={renderSlot}
-                  renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
-                  useContextMenuTarget={useContextMenuTarget}
-                  workspaces={orderedWorkspaces}
-                  ungroupedSessionIds={orderedUngroupedSessionIds}
-                  workspaceReady={workspaceReady}
-                  nestWorkspaces={groupBy === 'workspace-tree'}
-                  animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
-                  groupExpansion={groupExpansion}
-                  setGroupExpanded={actions.setGroupExpanded}
-                  setSessionOrder={saveSessionOrder}
-                  rowState={rowState}
-                  onLeaveArchivedOnly={leaveArchivedOnly}
-                  startSession={startSession}
-                  open={guardedOpen}
-                  insertWorkspaceBefore={insertWorkspaceBefore}
-                  revealSessionId={revealSessionId}
-                  onSessionRevealed={acknowledgeSessionReveal}
-                  home={home}
-                  t={t}
-                />
-              ))}
+            : listFailed && list.ids.length === 0
+              ? null
+              : groupBy === 'flat'
+                ? (
+                  <FlatList
+                    useSessionAccess={useSessionAccess}
+                    usePanelInfo={usePanelInfo}
+                    list={list}
+                    sessionIds={orderedFlatSessionIds}
+                    rowState={rowState}
+                    onLeaveArchivedOnly={leaveArchivedOnly}
+                    workspaceReady={workspaceReady}
+                    animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
+                    useSessionStatus={useSessionStatus}
+                    open={guardedOpen}
+                    onSessionRenameRequest={requestSessionRename}
+                    renderSlot={renderSlot}
+                    renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
+                    useContextMenuTarget={useContextMenuTarget}
+                    setSessionOrder={saveSessionOrder}
+                    revealSessionId={revealSessionId}
+                    onSessionRevealed={acknowledgeSessionReveal}
+                    home={home}
+                    t={t}
+                  />
+                )
+                : (
+                  <SessionTree
+                    useRemoteAccess={useRemoteAccess}
+                    useSessionAccess={useSessionAccess}
+                    useWorkspaceAccess={useWorkspaceAccess}
+                    usePanelInfo={usePanelInfo}
+                    list={list}
+                    shortcuts={shortcuts}
+                    useSessionStatus={useSessionStatus}
+                    onSessionRenameRequest={requestSessionRename}
+                    renderSlot={renderSlot}
+                    renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
+                    useContextMenuTarget={useContextMenuTarget}
+                    workspaces={orderedWorkspaces}
+                    ungroupedSessionIds={orderedUngroupedSessionIds}
+                    workspaceReady={workspaceReady}
+                    nestWorkspaces={groupBy === 'workspace-tree'}
+                    animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
+                    groupExpansion={groupExpansion}
+                    setGroupExpanded={actions.setGroupExpanded}
+                    setSessionOrder={saveSessionOrder}
+                    rowState={rowState}
+                    onLeaveArchivedOnly={leaveArchivedOnly}
+                    startSession={startSession}
+                    open={guardedOpen}
+                    insertWorkspaceBefore={insertWorkspaceBefore}
+                    revealSessionId={revealSessionId}
+                    onSessionRevealed={acknowledgeSessionReveal}
+                    home={home}
+                    t={t}
+                  />
+                ))}
       </div>
 
       {workspaceActionRequest !== null && <WorkspaceDialogs key={`${workspaceActionRequest.action}/${workspaceActionRequest.workspaceId}`}

@@ -16,6 +16,9 @@ import { mergeOrderedBaseline } from '../ordered-baseline.ts'
 import { isRemoteFailure } from '@deepseek-ai/dsh-api-gateway/client'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import type { RemoteFailure, RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
+import {
+  connectionBackoffDelayMs, resolveConnectionConfig, type ConnectionRecoveryConfig,
+} from '@deepseek-ai/dsh-client-connection/client'
 import type { SessionListEntry, TitledSessionSummary } from './lineage.ts'
 import { flattenLineage } from './lineage.ts'
 // Type-only merge edge: the title domain's client-namespace outlet declares
@@ -27,6 +30,12 @@ import { ProjectionValueStore } from './projection-store.ts'
 import { Session } from './session.ts'
 import type { SessionRemotes } from './remotes.ts'
 import type { SessionTarget } from '../contract/sessions.ts'
+
+/**
+ * List-pull attempt budget. The delay between attempts is the Connection
+ * recovery schedule; only how many attempts are allowed is a list decision.
+ */
+const LIST_PULL_MAX_ATTEMPTS = 5
 
 function sessionSeqCursor(value: number): SessionSeqCursor {
   return value === -1 ? -1 : SessionSeq(value)
@@ -111,6 +120,10 @@ export class SessionManager {
   private listPhase: SessionListPhase = 'pending'
   private listError: RemoteFailure | null = null
   private listInflight: Promise<void> | null = null
+  /** Release for a pending backoff wait; a new generation or disposal ends the wait early. */
+  private listRetryCancel: (() => void) | null = null
+  /** Connection recovery timing, reused so list retries back off on the same schedule. */
+  private readonly recovery: Required<ConnectionRecoveryConfig>
   /** Active list request's mutation log; its identity also fences completion after reconnect. */
   private listMutations: SessionListMutation[] | null = null
   private readonly addresses = new Map<SessionId, SubagentAddress>()
@@ -128,8 +141,15 @@ export class SessionManager {
     this.listSnapshotCache = this.buildListSnapshot()
   })
 
-  /** @param remote - generated Remote namespaces used by catalog and history readers. */
-  constructor(private readonly remote: SessionRemotes) {
+  /**
+   * @param remote - generated Remote namespaces used by catalog and history readers.
+   * @param recovery - connection recovery timing reused for list-pull retries.
+   */
+  constructor(
+    private readonly remote: SessionRemotes,
+    recovery: ConnectionRecoveryConfig = {},
+  ) {
+    this.recovery = resolveConnectionConfig(recovery)
     this.listSnapshotCache = this.buildListSnapshot()
   }
 
@@ -204,6 +224,7 @@ export class SessionManager {
    */
   async dispose(): Promise<void> {
     this.disposed = true
+    this.cancelListRetry()
     this.listMutations = null
     this.listInflight = null
     this.engagedSessions.clear()
@@ -392,62 +413,35 @@ export class SessionManager {
 
   // ---- List API ----
 
-  /** Full refresh via session.list (single-flight within one Host generation). */
+  /**
+   * Full refresh via session.list (single-flight within one Host generation,
+   * with a bounded retry per request). The list stays in its loading state
+   * while retries are pending: a failure becomes terminal only once the
+   * attempt budget is spent, so no surface ever has to render "neither
+   * loading nor failed".
+   */
   refreshList(): Promise<void> {
     if (this.listInflight !== null) return this.listInflight
-    this.listState = 'loading'
-    this.listError = null
     const established = this.summaries
     const mutations: SessionListMutation[] = []
     this.listMutations = mutations
-    this.notifier.markDirty()
-    this.listInflight = (async () => {
+    const operation = (async () => {
       try {
-        const result = await this.remote.session.list({})
-        if (this.listMutations !== mutations) return
-        if (result.ok) {
-          const baseline: SessionSummary[] = this.listPhase === 'pending'
-            ? [...result.value.items]
-            : mergeOrderedBaseline(established, result.value.items, summary => summary.sessionId)
-          // A removal supersedes running observed in the pull, including after re-addition.
-          const removedSincePull = new Set<SessionId>()
-          for (const mutation of mutations) {
-            if (mutation.kind === 'remove') removedSincePull.add(mutation.sessionId)
+        for (let attempt = 1; ; attempt++) {
+          this.listState = 'loading'
+          this.listError = null
+          this.notifier.markDirty()
+          const outcome = await this.pullListOnce(mutations, established)
+          if (outcome === 'ok' || outcome === 'superseded') return
+          if (attempt >= LIST_PULL_MAX_ATTEMPTS) {
+            this.listState = 'error'
+            this.listError = outcome.error
+            this.notifier.markDirty()
+            return
           }
-          for (const s of baseline) {
-            if (s.running && !removedSincePull.has(s.sessionId)) this.engagedSessions.add(s.sessionId)
-          }
-          const summaries = mutations.reduce(applyMutation, baseline)
-          this.summaries = summaries
-          // A full list can remove identities without a removal frame.
-          const retained = this.retainedIds(summaries)
-          for (const sessionId of this.engagedSessions) this.pruneEngagement(sessionId, retained)
-          this.listState = 'idle'
-          this.listPhase = 'ready'
-
-          // Resident Sessions and list rows share one display blank, reconciled with the metadata projection.
-          for (const s of this.summaries) {
-            const session = this.sessions.get(s.sessionId)
-            if (session === undefined) continue
-            session.handleBlank(this.effectiveBlank(s))
-            session.handleRunning(s.running)
-          }
-          // Land each row's projection block in the per-session value store
-          // (cold titles surface without opening the session). A list block is
-          // partial — only the keys its source holds — so an absent key never
-          // clears; how the present keys merge depends on the block's kind.
-          for (const s of result.value.items) {
-            if (s.projections !== undefined) this.applyListBlock(s.sessionId, s.projections)
-          }
-        } else {
-          this.listState = 'error'
-          this.listError = result.error
+          await this.waitListRetry(attempt)
+          if (this.listMutations !== mutations || this.disposed) return
         }
-      } catch (error) {
-        if (!isRemoteFailure(error)) throw error
-        if (this.listMutations !== mutations) return
-        this.listState = 'error'
-        this.listError = error
       } finally {
         if (this.listMutations === mutations) {
           this.listMutations = null
@@ -456,7 +450,85 @@ export class SessionManager {
         }
       }
     })()
-    return this.listInflight
+    this.listInflight = operation
+    return operation
+  }
+
+  /**
+   * One list pull for the caller's mutation log.
+   * @param mutations - log that fences a response from a superseded request.
+   * @param established - summaries before this pull, as the merge baseline.
+   * @returns `ok` when the pull landed, `superseded` when another pull or
+   * generation took over, or the failure still open for retry.
+   */
+  private async pullListOnce(
+    mutations: SessionListMutation[],
+    established: readonly SessionSummary[],
+  ): Promise<'ok' | 'superseded' | { readonly error: RemoteFailure }> {
+    try {
+      const result = await this.remote.session.list({})
+      if (this.listMutations !== mutations) return 'superseded'
+      if (!result.ok) return { error: result.error }
+      const baseline: SessionSummary[] = this.listPhase === 'pending'
+        ? [...result.value.items]
+        : mergeOrderedBaseline(established, result.value.items, summary => summary.sessionId)
+      // A removal supersedes running observed in the pull, including after re-addition.
+      const removedSincePull = new Set<SessionId>()
+      for (const mutation of mutations) {
+        if (mutation.kind === 'remove') removedSincePull.add(mutation.sessionId)
+      }
+      for (const s of baseline) {
+        if (s.running && !removedSincePull.has(s.sessionId)) this.engagedSessions.add(s.sessionId)
+      }
+      const summaries = mutations.reduce(applyMutation, baseline)
+      this.summaries = summaries
+      // A full list can remove identities without a removal frame.
+      const retained = this.retainedIds(summaries)
+      for (const sessionId of this.engagedSessions) this.pruneEngagement(sessionId, retained)
+      this.listState = 'idle'
+      this.listPhase = 'ready'
+
+      // Resident Sessions and list rows share one display blank, reconciled with the metadata projection.
+      for (const s of this.summaries) {
+        const session = this.sessions.get(s.sessionId)
+        if (session === undefined) continue
+        session.handleBlank(this.effectiveBlank(s))
+        session.handleRunning(s.running)
+      }
+      // Land each row's projection block in the per-session value store
+      // (cold titles surface without opening the session). A list block is
+      // partial — only the keys its source holds — so an absent key never
+      // clears; how the present keys merge depends on the block's kind.
+      for (const s of result.value.items) {
+        if (s.projections !== undefined) this.applyListBlock(s.sessionId, s.projections)
+      }
+      return 'ok'
+    } catch (error) {
+      if (!isRemoteFailure(error)) throw error
+      if (this.listMutations !== mutations) return 'superseded'
+      return { error }
+    }
+  }
+
+  /**
+   * Wait one recovery backoff interval before the next list attempt.
+   * @param attempt - 1-based number of the attempt that just failed.
+   */
+  private waitListRetry(attempt: number): Promise<void> {
+    return new Promise((resolve) => {
+      const finish = (): void => {
+        clearTimeout(timer)
+        if (this.listRetryCancel === finish) this.listRetryCancel = null
+        resolve()
+      }
+      const timer = setTimeout(finish, connectionBackoffDelayMs(this.recovery, attempt))
+      this.listRetryCancel = finish
+    })
+  }
+
+  /** End a pending retry wait so a new generation (or disposal) can proceed immediately. */
+  private cancelListRetry(): void {
+    this.listRetryCancel?.()
   }
 
   /**
@@ -751,6 +823,7 @@ export class SessionManager {
    */
   handleConnected(): void {
     for (const store of this.projectionStores.values()) store.clear()
+    this.cancelListRetry()
     this.listMutations = null
     this.listInflight = null
     void this.refreshList()

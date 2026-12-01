@@ -1,5 +1,7 @@
 /** Connection generation readiness, cancellation, and continuous recovery. */
-import { resolveConnectionConfig, type ConnectionRecoveryConfig } from '../recovery-config.ts'
+import {
+  connectionBackoffDelayMs, resolveConnectionConfig, type ConnectionRecoveryConfig,
+} from '../recovery-config.ts'
 
 export type { ConnectionRecoveryConfig } from '../recovery-config.ts'
 
@@ -136,16 +138,6 @@ export class ConnectionController {
     this.retryDelay?.abort(NETWORK_STATE_CHANGED)
   }
 
-  private backoffCap(attempt: number): number {
-    const { backoffBaseMs, backoffFactor, backoffMaxMs } = this.config
-    return Math.min(backoffMaxMs, backoffBaseMs * backoffFactor ** Math.max(0, attempt - 1))
-  }
-
-  private backoffDelay(attempt: number): number {
-    const cap = this.backoffCap(attempt)
-    return cap / 2 + Math.random() * (cap / 2)
-  }
-
   /** Re-read retry inputs after a potentially reentrant state sink. */
   private isRetryInterrupted(immediate: boolean): boolean {
     return this.immediateRetry || (!this.networkAvailable && !immediate)
@@ -188,7 +180,7 @@ export class ConnectionController {
         if (!immediate) {
           const retryDelay = new AbortController()
           this.retryDelay = retryDelay
-          await sleep(this.backoffDelay(attempt), retryDelay.signal)
+          await sleep(connectionBackoffDelayMs(this.config, attempt), retryDelay.signal)
           if (this.retryDelay === retryDelay) this.retryDelay = null
           if (!this.isRunning()) return
           if (retryDelay.signal.aborted) continue

@@ -148,6 +148,7 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
     renameWorkspace: vi.fn(async () => {}),
     deleteWorkspace: vi.fn(async () => {}),
     unarchiveSession: vi.fn(async () => {}),
+    retrySessionList: vi.fn(),
     insertWorkspaceBefore: vi.fn(async () => {}),
     createWorkspace: vi.fn(async () => workspace('created', [])),
     useDirectoryFlow: bindSnapshotSelector({ getSnapshot: () => true, subscribe: () => () => {} }),
@@ -1911,6 +1912,28 @@ describe('WorkspaceBrowser', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('offers a retry instead of a blank list when the catalog pull failed', () => {
+    const retrySessionList = vi.fn()
+    const b = mount({
+      useSessions: hook(sessionState([], {
+        phase: 'pending',
+        error: { code: 'transport/failed', message: 'list unavailable' } as never,
+      })),
+      retrySessionList,
+    })
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toContain('连接已断开')
+    expect(screen.queryByText('暂无会话')).toBeNull()
+    expect(screen.queryByRole('status', { name: '正在加载项目…' })).toBeNull()
+    fireEvent.click(within(alert).getByRole('button', { name: '重试' }))
+    expect(retrySessionList).toHaveBeenCalledOnce()
+
+    // A new pull clears the error: the region returns to its loading state.
+    rerender(b, { useSessions: hook(sessionState([], { phase: 'pending' })) })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('status', { name: '正在加载项目…' })).toBeTruthy()
   })
 
   it('shows loading rows until both initial baselines are ready', () => {
