@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { spawn } from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { load } from 'js-yaml'
 import {
   podmanRootlessProbeArgs,
   redactTenantRuntimeText,
@@ -205,6 +206,59 @@ describe('tenant runtime helpers', () => {
       '      name: "/opt/deepseek-harness/packages/experimental/enterprise-console/lib/tenant-tool-policy.js"',
       '',
     ].join('\n'))
+  })
+
+  it('writes the catalog context window into the generated tenant profile', () => {
+    const patch = tenantRuntimePatch(
+      '/var/lib/dsh-enterprise-tenants/team-a/documents',
+      '/opt/deepseek-harness/packages/experimental/enterprise-console/lib/tenant-tool-policy.js',
+      {
+        baseURL: 'https://api.example.test',
+        models: [
+          { id: 'deepseek-v4.1-flash-1017', name: 'Flash', contextWindow: 262_144 },
+          { id: 'deepseek-reasoner', name: 'Reasoner', contextWindow: 128_000 },
+        ],
+      },
+    )
+    // YAML round-trips to the provider route the tenant boots with.
+    expect(load(patch)).toEqual([
+      { id: 'ui-plugin-manager', disabled: true },
+      { id: 'tool-plugin-manager', disabled: true },
+      { id: 'workspace-controller', config: { documentsDirectory: '/var/lib/dsh-enterprise-tenants/team-a/documents' } },
+      {
+        id: 'llm-deepseek',
+        name: '@deepseek-ai/dsh-llm-deepseek-api-key',
+        config: {
+          baseURL: 'https://api.example.test',
+          models: [
+            { id: 'deepseek-v4.1-flash-1017', name: 'Flash', contextWindow: 262_144 },
+            { id: 'deepseek-reasoner', name: 'Reasoner', contextWindow: 128_000 },
+          ],
+        },
+      },
+      {
+        id: 'agent-default-model',
+        name: '@deepseek-ai/dsh-agent-default-model',
+        config: { provider: 'deepseek-official', model: 'deepseek-v4.1-flash-1017', reasoningEffort: 'high' },
+      },
+      {
+        insert: [
+          {
+            id: 'enterprise-product-chat',
+            name: '/opt/deepseek-harness/packages/experimental/enterprise-console/lib/tenant-product-chat.js',
+          },
+          {
+            id: 'enterprise-tenant-tool-policy',
+            name: '/opt/deepseek-harness/packages/experimental/enterprise-console/lib/tenant-tool-policy.js',
+          },
+        ],
+      },
+    ])
+  })
+
+  it('omits the model route when the catalog has no active model', () => {
+    const patch = tenantRuntimePatch('/tmp/team-a/documents', '/tmp/tool.js', { baseURL: 'https://api.example.test', models: [] })
+    expect(load(patch)).not.toContainEqual(expect.objectContaining({ id: 'llm-deepseek' }))
   })
 
   it('builds safe container names and rejects malformed suffixes', () => {

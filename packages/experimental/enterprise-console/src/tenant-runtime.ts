@@ -22,6 +22,10 @@ const NODE_DESTINATION = '/opt/node24'
 const NODE_BINARY = `${NODE_DESTINATION}/bin/node`
 const NODE_COMPILE_CACHE_DIRECTORY = '.node-compile-cache'
 const TENANT_TOOL_POLICY_ENTRY = fileURLToPath(new URL('../lib/tenant-tool-policy.js', import.meta.url))
+/** Plugin that carries the tenant's provider route and model windows. */
+const TENANT_LLM_PLUGIN = '@deepseek-ai/dsh-llm-deepseek-api-key'
+/** Plugin that selects the tenant's default model. */
+const TENANT_DEFAULT_MODEL_PLUGIN = '@deepseek-ai/dsh-agent-default-model'
 
 /** Deployment settings for the tenant container pool. */
 export interface TenantRuntimeConfig {
@@ -90,12 +94,37 @@ export interface TenantRuntimeLogger {
   warn(error: Error): void
 }
 
+/** One model a tenant workspace may route to, as the console catalog declares it. */
+export interface TenantLlmModel {
+  /** Wire model id the provider expects. */
+  readonly id: string
+  /** Label the model selector shows. */
+  readonly name: string
+  /** Context window in tokens the provider accepts for one request. */
+  readonly contextWindow: number
+}
+
+/** The provider route a tenant workspace boots with. */
+export interface TenantLlmRoute {
+  /** Provider base URL; the tenant never holds the channel key itself. */
+  readonly baseURL: string
+  /** Advertised models, most useful first. */
+  readonly models: readonly TenantLlmModel[]
+}
+
 /** Public construction settings for the tenant container pool. */
 export interface TenantRuntimeManagerOptions {
   /** Deployment and container-lifecycle settings. */
   readonly config: TenantRuntimeConfig
   /** Current enterprise plugin policy applied before each tenant starts. */
   readonly pluginPolicy: () => TenantPluginPolicy
+  /**
+   * Provider route written into each tenant's runtime patch, taken from the
+   * console model catalog. Omitted keeps the route the template profile
+   * declares, which carries no context window and lets the adapter assume an
+   * unbounded one.
+   */
+  readonly tenantLlm?: () => TenantLlmRoute | undefined
   /** Destination for lifecycle messages and redacted failures. */
   readonly logger: TenantRuntimeLogger
 }
@@ -149,12 +178,16 @@ export function redactTenantRuntimeText(value: string): string {
  * Build the per-team Loader patch applied after the shared Web profile.
  * @param documents - private tenant documents directory exposed to the workspace controller.
  * @param toolPolicyPluginEntry - built tenant tool-policy entry.
- * @returns YAML with the workspace root and the tenant product plugins.
+ * @param llm - provider route and per-model context windows from the console catalog;
+ *   omitted keeps the route the template profile declares.
+ * @returns YAML with the workspace root, the tenant product plugins, and the model route.
  */
 export function tenantRuntimePatch(
   documents: string,
   toolPolicyPluginEntry = TENANT_TOOL_POLICY_ENTRY,
+  llm?: TenantLlmRoute,
 ): string {
+  const defaultModel = llm?.models[0]
   return [
     '- id: ui-plugin-manager',
     '  disabled: true',
@@ -163,6 +196,31 @@ export function tenantRuntimePatch(
     '- id: workspace-controller',
     '  config:',
     `    documentsDirectory: ${JSON.stringify(documents)}`,
+    ...llm === undefined || defaultModel === undefined
+      ? []
+      : [
+        // The window travels with the model so the adapter budgets the output
+        // cap against it. Upstream listings need not declare one, and without
+        // it the adapter assumes a window far larger than the provider grants.
+        '- id: llm-deepseek',
+        `  name: ${JSON.stringify(TENANT_LLM_PLUGIN)}`,
+        '  config:',
+        `    baseURL: ${JSON.stringify(llm.baseURL)}`,
+        '    models:',
+        ...llm.models.flatMap(model => [
+          `      - id: ${JSON.stringify(model.id)}`,
+          `        name: ${JSON.stringify(model.name)}`,
+          `        contextWindow: ${String(model.contextWindow)}`,
+        ]),
+        // Routing through a model the list omits would fail every turn, so the
+        // default comes from the same catalog as the list.
+        '- id: agent-default-model',
+        `  name: ${JSON.stringify(TENANT_DEFAULT_MODEL_PLUGIN)}`,
+        '  config:',
+        '    provider: deepseek-official',
+        `    model: ${JSON.stringify(defaultModel.id)}`,
+        '    reasoningEffort: high',
+      ],
     '- insert:',
     '    - id: enterprise-product-chat',
     `      name: ${JSON.stringify(resolve(dirname(toolPolicyPluginEntry), 'tenant-product-chat.js'))}`,
@@ -488,7 +546,7 @@ class TenantRuntimeProcess {
     await this.seedCredentials(home)
     await this.seedHomePatch(home)
     const runtimePatch = join(tenantRoot, 'runtime.patch.yml')
-    await privateFile(runtimePatch, tenantRuntimePatch(documents))
+    await privateFile(runtimePatch, tenantRuntimePatch(documents, TENANT_TOOL_POLICY_ENTRY, this.options.tenantLlm?.()))
   }
 
   private async seedProfile(profile: string): Promise<void> {
