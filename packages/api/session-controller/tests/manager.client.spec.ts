@@ -41,13 +41,17 @@ function summary(sessionId: SessionId, over: SummaryOver = {}) {
   return { agentAvailable: true, sessionId, updatedAt: 100, running: false, blank: false, ...over }
 }
 
+/** Sub-millisecond recovery timing so retry cases finish without real waits. */
+const FAST_RETRY = { backoffBaseMs: 1, backoffFactor: 2, backoffMaxMs: 4 }
+
 function makeManager(
   mock: RemoteMock,
   remote: ClientTestFixtures['remote'],
+  retry?: ConstructorParameters<typeof SessionManager>[1],
 ): SessionManager {
   mock.load(sessionWorld)
   // Cases using this helper never open a Session, so they do not need the broader Client Remote's $stream member.
-  return new SessionManager(remote as unknown as SessionRemotes)
+  return new SessionManager(remote as unknown as SessionRemotes, retry)
 }
 
 describe('SessionManager instances', () => {
@@ -131,13 +135,13 @@ describe('SessionManager instances', () => {
   it.for(['result', 'transport'] as const)(
     'retains running observed before listing when the pull fails through %s',
     async (source, { mock, remote }) => {
-      const manager = makeManager(mock, remote)
+      const manager = makeManager(mock, remote, FAST_RETRY)
       onTestFinished(() => manager.dispose())
       manager.handleSessionStatus(S1, true)
       manager.handleSessionStatus(S1, false)
       const error = new RemoteError('gateway/internal', 'list unavailable', {})
-      if (source === 'result') remote.session.list.mockResolvedValueOnce(err(error))
-      else remote.session.list.mockRejectedValueOnce(error)
+      if (source === 'result') remote.session.list.mockResolvedValue(err(error))
+      else remote.session.list.mockRejectedValue(error)
 
       await manager.refreshList()
       expect(manager.getListSnapshot().state).toBe('error')
@@ -410,9 +414,9 @@ describe('SessionManager query lifetime', () => {
   })
 
   it('keeps a rejected Remote list failure in the observable state', async ({ mock, remote }) => {
-    const manager = makeManager(mock, remote)
+    const manager = makeManager(mock, remote, FAST_RETRY)
     const failure = new RemoteError('gateway/internal', 'list unavailable', {})
-    remote.session.list.mockRejectedValueOnce(failure)
+    remote.session.list.mockRejectedValue(failure)
     try {
       await manager.refreshList()
       expect(manager.getListSnapshot()).toMatchObject({ state: 'error', error: failure })
@@ -577,17 +581,46 @@ describe('list lifecycle', () => {
     expect(manager.getListSnapshot().items[0]?.updatedAt).toBe(500)
   })
 
-  it('keeps the error in the list snapshot on failure', async ({ mock, remote }) => {
+  it('keeps the error in the list snapshot only after the retry budget is spent', async ({ mock, remote }) => {
     remote.session.list.mockResolvedValue(err(new RemoteError('gateway/internal', 'boom', {})))
-    const manager = makeManager(mock, remote)
+    const manager = makeManager(mock, remote, FAST_RETRY)
+    onTestFinished(() => manager.dispose())
     await manager.refreshList()
     expect(manager.getListSnapshot()).toMatchObject({ state: 'error', error: { code: 'gateway/internal' } })
+    // Bounded: one pull per attempt, then the failure becomes terminal.
+    expect(remote.session.list).toHaveBeenCalledTimes(5)
     // A failed pull does not step the arrival phase: still pending.
     expect(manager.getListSnapshot().phase).toBe('pending')
   })
 
+  it('retries a failed pull with the connection backoff and recovers the list', async ({ mock, remote }) => {
+    remote.session.list.mockResolvedValueOnce(err(new RemoteError('gateway/internal', 'warming', {})))
+    remote.session.list.mockResolvedValueOnce(ok({ items: [summary(S1)] as never[] }))
+    const manager = makeManager(mock, remote, FAST_RETRY)
+    onTestFinished(() => manager.dispose())
+    await manager.refreshList()
+    expect(remote.session.list).toHaveBeenCalledTimes(2)
+    expect(manager.getListSnapshot()).toMatchObject({ state: 'idle', phase: 'ready', error: null })
+    expect(manager.getListSnapshot().items.map(item => item.sessionId)).toEqual([S1])
+  })
+
+  it('holds the loading state between attempts so no blank state is ever published', async ({ mock, remote }) => {
+    const failing = Promise.withResolvers<Awaited<ReturnType<typeof remote.session.list>>>()
+    remote.session.list.mockReturnValueOnce(failing.promise)
+    remote.session.list.mockResolvedValueOnce(ok({ items: [] as never[] }))
+    const manager = makeManager(mock, remote, FAST_RETRY)
+    onTestFinished(() => manager.dispose())
+    const pull = manager.refreshList()
+    expect(manager.getListSnapshot().state).toBe('loading')
+    failing.resolve(err(new RemoteError('gateway/internal', 'warming', {})))
+    await vi.waitFor(() => { expect(remote.session.list).toHaveBeenCalledTimes(2) })
+    await pull
+    expect(manager.getListSnapshot()).toMatchObject({ state: 'idle', phase: 'ready' })
+  })
+
   it('phase steps pending → ready on the first successful pull and never returns', async ({ mock, remote }) => {
-    const manager = makeManager(mock, remote)
+    const manager = makeManager(mock, remote, FAST_RETRY)
+    onTestFinished(() => manager.dispose())
     expect(manager.getListSnapshot().phase).toBe('pending')
     await manager.refreshList()
     expect(manager.getListSnapshot().phase).toBe('ready')

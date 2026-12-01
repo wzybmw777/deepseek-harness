@@ -43,6 +43,8 @@ export {
 
 // Connection loop types are public through ConnectionHandle.start; the
 // controller remains package-internal.
+export { connectionBackoffDelayMs, resolveConnectionConfig } from '../recovery-config.ts'
+
 export type {
   ConnectionRecoveryConfig,
   ConnectionGeneration,
@@ -150,6 +152,11 @@ export interface ConnectionHandle {
   /** Forwarded-event participation selected at installation. */
   readonly interactions: ConnectionInteractions
   /**
+   * Effective recovery timing of the running loop, or the install timing
+   * before it starts. Consumers retrying a logical request share this schedule.
+   */
+  readonly recovery: Required<ConnectionRecoveryConfig>
+  /**
    * Whether the privileged surface is reachable: the page authority is
    * loopback, the transport declares the page owns the Host
    * ({@link ClientTransportHooks.ownsHost}), or the context is not a browser.
@@ -229,6 +236,7 @@ export function installConnection(ctx: Context, options: ConnectionInstallOption
   const pageLocation = options.location
   const transport = options.transport
   const recovery = options.recovery ?? {}
+  let loopRecovery = resolveConnectionConfig(recovery)
   const interactions = options.interactions ?? (pageLocation === undefined ? 'none' : 'answer')
   const rpc = transport?.rpc ?? createWebConnectionRpc(transport?.fetch, transport?.openStream)
   let generationSource: ConnectionGenerationSource | undefined
@@ -270,6 +278,8 @@ export function installConnection(ctx: Context, options: ConnectionInstallOption
   }
   const handle: ConnectionHandle = {
     interactions,
+    /** The running loop's timing wins over install defaults; both use one schema. */
+    get recovery() { return loopRecovery },
     openWebSocket: path => openConnectionWebSocket(path, transport?.createWebSocket, transport?.streamBaseUrl),
     isLoopback: transport?.ownsHost === true || pageLocation === undefined || isLoopbackHostname(pageLocation.hostname),
     generation: {
@@ -325,6 +335,7 @@ export function installConnection(ctx: Context, options: ConnectionInstallOption
           sinks.onStateChange?.(state)
         },
       }, { ...recovery, ...config })
+      loopRecovery = resolveConnectionConfig({ ...recovery, ...config })
       const current = { token, source, controller, stopNetworkWatch: watchBrowserNetwork(controller) }
       owner = current
       controller.start()

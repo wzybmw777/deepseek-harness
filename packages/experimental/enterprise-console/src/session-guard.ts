@@ -522,6 +522,28 @@ const SESSION_GUARD_STYLES = String.raw`
     object-fit: contain;
   }
 
+  .dsh-ent-offline {
+    position: fixed;
+    top: 8px;
+    right: 16px;
+    z-index: 2147483000;
+    display: inline-flex;
+    max-width: 320px;
+    align-items: center;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--dsw-alias-state-warning-bg, rgba(180, 83, 9, 0.12));
+    color: var(--dsw-alias-state-warning-primary, #8a4b00);
+    font: inherit;
+    font-size: 12px;
+    line-height: 18px;
+    pointer-events: none;
+  }
+
+  .dsh-ent-offline[hidden] {
+    display: none;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .dsh-ent-account-trigger,
     .dsh-ent-chevron,
@@ -579,6 +601,7 @@ export function createHarnessSessionGuardScript(publicPathPrefix: string): strin
   var quotaPlan = null
   var observer = null
   var titleObserver = null
+  var offlineNode = null
 
   function redirectToLogin() {
     if (redirecting) return
@@ -601,6 +624,28 @@ export function createHarnessSessionGuardScript(publicPathPrefix: string): strin
     var node = document.createElement(tag)
     if (text !== undefined) node.textContent = text
     return node
+  }
+
+  /**
+   * Show or clear the connection marker. A failed revalidation is not a
+   * signed-out signal: the page stays where it is instead of bouncing to login.
+   */
+  function setOffline(offline) {
+    if (typeof document === 'undefined') return
+    if (!offline) {
+      if (offlineNode !== null) offlineNode.hidden = true
+      return
+    }
+    if (offlineNode === null) {
+      offlineNode = element('div')
+      offlineNode.className = 'dsh-ent-offline'
+      offlineNode.setAttribute('data-dsh-enterprise-offline', '')
+      offlineNode.setAttribute('role', 'status')
+      offlineNode.textContent = '连接已断开，正在重连…'
+    }
+    if (document.body === null) return
+    if (!offlineNode.isConnected) document.body.appendChild(offlineNode)
+    offlineNode.hidden = false
   }
 
   function icon(markup) {
@@ -1243,13 +1288,18 @@ export function createHarnessSessionGuardScript(publicPathPrefix: string): strin
         redirectToLogin()
         return null
       }
-      if (!response.ok) return null
+      if (!response.ok) {
+        setOffline(true)
+        return null
+      }
       return response.json().then(function (candidate) {
+        setOffline(false)
         showSession(candidate)
         void loadBilling()
         return candidate
       })
     }).catch(function () {
+      setOffline(true)
       return null
     })
   }

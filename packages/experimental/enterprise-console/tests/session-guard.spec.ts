@@ -90,6 +90,33 @@ describe('enterprise session guard', () => {
     expect(links.every(link => link.getAttribute('href')?.startsWith('/preview/'))).toBe(true)
   })
 
+  it('marks a failed session poll instead of leaving the page silently blank', async () => {
+    const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+      url: 'https://enterprise.test/enterprise/workspace',
+      runScripts: 'outside-only',
+    })
+    opened.push(dom)
+    dom.window.fetch = vi.fn(async () => { throw new TypeError('network down') }) as unknown as typeof fetch
+    dom.window.setInterval = vi.fn(() => 1) as typeof dom.window.setInterval
+    dom.window.eval(HARNESS_SESSION_GUARD_SCRIPT)
+
+    await vi.waitFor(() => {
+      const marker = dom.window.document.querySelector<HTMLElement>('[data-dsh-enterprise-offline]')
+      expect(marker).not.toBeNull()
+      expect(marker?.hidden).toBe(false)
+    })
+    // A failed poll is not a signed-out signal: the page is not redirected.
+    expect(dom.window.location.pathname).toBe('/enterprise/workspace')
+  })
+
+  it('clears the offline marker once the session poll succeeds again', async () => {
+    const { dom } = harnessPage(OWNER_SESSION)
+    await vi.waitFor(() => {
+      expect(dom.window.document.querySelector('[data-dsh-enterprise-account]')).not.toBeNull()
+    })
+    expect(dom.window.document.querySelector<HTMLElement>('[data-dsh-enterprise-offline]')?.hidden ?? true).toBe(true)
+  })
+
   it('renders the enterprise account card and its administration menu', async () => {
     const { dom, fetch } = harnessPage(OWNER_SESSION)
     const document = dom.window.document
