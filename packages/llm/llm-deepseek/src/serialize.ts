@@ -33,6 +33,17 @@ function inputTokenCeiling(body: Omit<WireRequest, 'max_tokens'>): number {
   return bytes
 }
 
+/**
+ * Output tokens this request may ask for without exceeding its window.
+ * @param contextWindow - tokens the provider accepts for input and output together.
+ * @param body - the request as it will be written to the wire, less `max_tokens`.
+ * @param requested - configured output cap before budgeting.
+ * @returns the cap to send, never below one token.
+ */
+export function outputBudget(contextWindow: number, body: Omit<WireRequest, 'max_tokens'>, requested: number): number {
+  return Math.max(1, Math.min(requested, contextWindow - inputTokenCeiling(body) - CONTEXT_SAFETY_TOKENS))
+}
+
 /** Historical arguments that Messages cannot represent use empty input; durable content stays unchanged. */
 function toolInput(raw: string): Record<string, unknown> {
   let value: unknown
@@ -190,6 +201,5 @@ export function serialize(
   // input, otherwise a small window rejects every turn with a context error.
   const contextWindow = model?.contextWindow ?? connection.defaultContextWindow
   const requestedMaxTokens = options.maxTokens ?? model?.maxTokens ?? connection.maxTokens
-  const available = contextWindow - inputTokenCeiling(body) - CONTEXT_SAFETY_TOKENS
-  return { ...body, max_tokens: Math.max(1, Math.min(requestedMaxTokens, available)) }
+  return { ...body, max_tokens: outputBudget(contextWindow, body, requestedMaxTokens) }
 }

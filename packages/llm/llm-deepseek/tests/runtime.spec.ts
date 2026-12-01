@@ -1408,8 +1408,8 @@ describe('DeepSeekAdapter against a mock server', () => {
   })
 
   it('classifies an HTTP context-window failure with the canonical code', async () => {
-    const server = await mockServer([{
-      kind: 'http-error',
+    const refusal = {
+      kind: 'http-error' as const,
       status: 400,
       body: JSON.stringify({
         error: {
@@ -1418,7 +1418,10 @@ describe('DeepSeekAdapter against a mock server', () => {
           code: 'context_length_exceeded',
         },
       }),
-    }])
+    }
+    // The adapter spends one bounded retry on an overflow refusal, so the
+    // classification the caller sees is the one the provider repeats.
+    const server = await mockServer([refusal, refusal])
     const ctx = await harness(server.url)
     const result = await assemble(ctx, { model: 'deepseek-v4-flash', messages: [] })
     expect(result.finish).toMatchObject({

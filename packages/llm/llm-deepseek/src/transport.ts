@@ -42,3 +42,23 @@ export function providerError(raw: unknown, status: number | undefined, headers?
     ...Number.isFinite(delay) && delay > 0 ? { providerRetryAfterMs: delay } : {},
   })
 }
+
+/** Provider wording that states the window it refuses to exceed, in tokens. */
+const STATED_CONTEXT_WINDOW = /(?:context\s+(?:length|window)|上下文(?:长度|窗口))[^0-9]{0,40}?([0-9][0-9,_.]*)/iu
+
+/**
+ * Read the context window a provider states in an overflow refusal.
+ *
+ * The listing a provider serves need not declare one, so an overflow error is
+ * often the only place the real window appears; recovering it lets a bounded
+ * retry ask for an output cap that fits instead of losing the turn.
+ * @param message - provider error text.
+ * @returns the stated window in tokens, or undefined when it names none.
+ */
+export function statedContextWindow(message: string): number | undefined {
+  const match = STATED_CONTEXT_WINDOW.exec(message)
+  if (match === null) return undefined
+  const [, digits = ''] = match
+  const tokens = Number(digits.replace(/[,_.]/gu, ''))
+  return Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined
+}
