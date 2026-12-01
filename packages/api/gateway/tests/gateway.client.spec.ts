@@ -9,6 +9,7 @@ import { openConnectionWebSocket } from '@deepseek-ai/dsh-client-connection/src/
 import {
   apply as applyConnection,
   installConnection,
+  resolveConnectionConfig,
   type ClientTransportHooks,
   type ConnectionGeneration,
   type ConnectionGenerationSource,
@@ -351,6 +352,7 @@ async function benchFiber(
   const start = vi.fn<ConnectionHandle['start']>(() => ({ stop: () => {} }))
   ctx.provide('connection', {
     interactions: 'answer',
+    recovery: resolveConnectionConfig({}),
     openWebSocket: openConnectionWebSocket,
     isLoopback: true,
     generation: { getSnapshot: () => undefined, subscribe: () => () => {} },
@@ -460,6 +462,7 @@ async function loaderReadinessBench(
   const call = vi.fn<ConnectionHandle['rpc']['call']>()
   ctx.provide('connection', {
     interactions: 'answer',
+    recovery: resolveConnectionConfig({}),
     openWebSocket: openConnectionWebSocket,
     isLoopback: true,
     generation: { getSnapshot: () => undefined, subscribe: () => () => {} },
@@ -603,6 +606,7 @@ describe('Client Remote transport readiness', () => {
     const live: { snapshot: ConnectionGeneration | undefined } = { snapshot: undefined }
     const handle: ConnectionHandle = {
       interactions: 'answer',
+      recovery: resolveConnectionConfig({}),
       openWebSocket: openConnectionWebSocket,
       isLoopback: true,
       generation: { getSnapshot: () => live.snapshot, subscribe: () => () => {} },
