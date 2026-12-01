@@ -345,6 +345,45 @@ describe('Messages request conversion', () => {
     expect(serialize(options(), capped, [user()], new Map(), () => undefined).max_tokens).toBe(321)
   })
 
+  describe('output budget against the context window', () => {
+    const windowed = (contextWindow: number, maxTokens?: number) => resolveAdapterOptions({
+      models: [{ id: MODEL, contextWindow, ...maxTokens === undefined ? {} : { maxTokens } }],
+    })
+    const encode = (messages: RequestMessage[] = [user()], overrides: Partial<GenerateOptions> = {}) => serialize(
+      options({ messages, ...overrides }), windowed(262_144), messages, new Map(), () => undefined,
+    )
+    // What the provider counts as input: everything the wire body carries but the output cap.
+    const inputBytes = (request: object) => Buffer.byteLength(JSON.stringify({ ...request, max_tokens: undefined }))
+
+    it('keeps input plus max_tokens inside a window smaller than the configured cap', () => {
+      // The production failure: window 262144, adapter cap 256000, 6145-token system prompt.
+      const request = encode([user()], { system: 's'.repeat(6_145) })
+      expect(request.max_tokens).toBeLessThanOrEqual(262_144 - 6_145)
+      expect(request.max_tokens).toBeGreaterThan(0)
+      expect(inputBytes(request) + request.max_tokens).toBeLessThanOrEqual(262_144)
+    })
+
+    it('shrinks the cap as the input grows instead of overflowing the window', () => {
+      const small = encode()
+      const large = encode([user()], { system: 's'.repeat(100_000) })
+      expect(large.max_tokens).toBeLessThan(small.max_tokens)
+      expect(inputBytes(small) + small.max_tokens).toBeLessThanOrEqual(262_144)
+      expect(inputBytes(large) + large.max_tokens).toBeLessThanOrEqual(262_144)
+    })
+
+    it('still asks for one token when the input alone already exceeds the window', () => {
+      const request = encode([user()], { system: 's'.repeat(5_000) })
+      const narrow = serialize(options({ system: 's'.repeat(5_000) }), windowed(1_000), [user()], new Map(), () => undefined)
+      expect(narrow.max_tokens).toBe(1)
+      expect(request.max_tokens).toBeGreaterThan(0)
+    })
+
+    it('keeps a configured cap that the window leaves room for', () => {
+      const request = serialize(options(), windowed(262_144, 321), [user()], new Map(), () => undefined)
+      expect(request.max_tokens).toBe(321)
+    })
+  })
+
   it.each([
     [result()], [assistant([call()])], [assistant([call()]), user()],
     [assistant([call(), call()]), result()],

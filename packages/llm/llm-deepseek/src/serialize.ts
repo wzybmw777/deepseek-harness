@@ -12,6 +12,27 @@ function unsupported(type: string): never {
   throw new LlmError(`DeepSeek Messages cannot represent ${type}`, 'UNSUPPORTED_CONTENT')
 }
 
+/** Tokens reserved between the encoded request and the model's context window. */
+const CONTEXT_SAFETY_TOKENS = 1024
+
+/** Upper bound on the input tokens one encoded request occupies.
+ *
+ * Output budget must leave room for the input, or a window smaller than the
+ * configured output cap rejects every turn. A BPE tokenizer spends at most
+ * one token per UTF-8 byte of text it cannot merge, so the encoded byte
+ * length bounds the input without trusting any provider-reported usage.
+ * Parts are encoded one by one so callers that observe body serialization
+ * never see an extra whole-request encoding from this estimate.
+ * @param body - the request as it will be written to the wire, less `max_tokens`.
+ * @returns a conservative ceiling on the request's input tokens.
+ */
+function inputTokenCeiling(body: Omit<WireRequest, 'max_tokens'>): number {
+  let bytes = body.system === undefined ? 0 : Buffer.byteLength(body.system, 'utf8')
+  for (const message of body.messages) bytes += Buffer.byteLength(JSON.stringify(message), 'utf8')
+  for (const tool of body.tools ?? []) bytes += Buffer.byteLength(JSON.stringify(tool), 'utf8')
+  return bytes
+}
+
 /** Historical arguments that Messages cannot represent use empty input; durable content stays unchanged. */
 function toolInput(raw: string): Record<string, unknown> {
   let value: unknown
@@ -149,9 +170,8 @@ export function serialize(
     throw new LlmError(`DeepSeek Messages does not support reasoning effort ${effort}`, 'UNSUPPORTED_REASONING_EFFORT')
   }
   const system = [options.system, historySystem].filter(Boolean).join('\n\n')
-  return {
+  const body: Omit<WireRequest, 'max_tokens'> = {
     model: options.model, stream: true, messages,
-    max_tokens: options.maxTokens ?? model?.maxTokens ?? connection.maxTokens,
     thinking: { type: effort === 'off' ? 'disabled' : 'enabled' },
     ...effort === 'off' ? {} : { output_config: { effort: effort as 'low' | 'high' | 'max' } },
     ...system.length === 0 ? {} : { system },
@@ -166,4 +186,10 @@ export function serialize(
       })),
     },
   }
+  // The output cap must fit what the window has left after this request's
+  // input, otherwise a small window rejects every turn with a context error.
+  const contextWindow = model?.contextWindow ?? connection.defaultContextWindow
+  const requestedMaxTokens = options.maxTokens ?? model?.maxTokens ?? connection.maxTokens
+  const available = contextWindow - inputTokenCeiling(body) - CONTEXT_SAFETY_TOKENS
+  return { ...body, max_tokens: Math.max(1, Math.min(requestedMaxTokens, available)) }
 }
