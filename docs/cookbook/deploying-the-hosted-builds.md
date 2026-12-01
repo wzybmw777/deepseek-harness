@@ -19,6 +19,7 @@ Commands name the operator's SSH aliases: `server-162` is the application host, 
 - [3. Restart and wait for tenant boot](#restart)
 - [4. Package and publish the desktop build](#desktop)
 - [5. Verify the deployment](#verify)
+- [6. Startup cost and the enter experience](#startup)
 - [Troubleshooting](#troubleshooting)
 - [Further Exploration](#further-exploration)
 
@@ -69,7 +70,7 @@ systemctl restart deepseek-harness-web.service
 systemctl is-active deepseek-harness-web.service
 ```
 
-After a restart, the gateway answers 502 for the first authenticated request to a team until that tenant container finishes booting, which takes 30–40 seconds. Reload the page instead of restarting again; a second restart discards the container that was already booting.
+After a restart, the gateway answers 502 for the first authenticated request to a team until that tenant container finishes booting, which takes 30–40 seconds. Reload the page instead of restarting again; a second restart discards the container that was already booting. The console now renders the enter screen and polls the launch status, so the browser no longer waits on a single 303 with no feedback.
 
 <a id="desktop"></a>
 ## 4. Package and publish the desktop build
@@ -91,6 +92,27 @@ Check the running deployment, not the working tree:
 - A sent message survives a reload: send one message to an agent, reload the page, and confirm the conversation remains in the sidebar.
 - The console serves the new frontend: `ls -l apps/enterprise/dist/assets` shows fresh hashed assets, and a hard reload shows the new layout.
 - The feed advertises the new build: `curl -s https://dev.echoai.best/desktop-updates/windows/x64/latest.yml` names the new version, and `openssl dgst -sha512 -binary Zhiliu-Setup-<version>-x64.exe | base64 -w0` matches its `sha512` field.
+
+<a id="startup"></a>
+## 6. Startup cost and the enter experience
+
+Almost all of the wait is tenant container cold start; the console only has to move the browser to `/t/<slug>/harness/`. Three settings keep that wait short on this deployment:
+
+1. **systemd drop-in** `/etc/systemd/system/deepseek-harness-web.service.d/10-startup.conf`: start `node apps/cli/lib/bin.js` directly to skip the `pnpm` wrapper, which re-runs a dependency install check on every boot; enable `NODE_COMPILE_CACHE`; and set `DSH_ENTERPRISE_TENANT_IDLE_MINUTES=180` so an idle tenant survives three hours and repeat visits never cold start.
+2. **Tenant compile cache**: `tenant-runtime` injects `NODE_COMPILE_CACHE=<team home>/.node-compile-cache` into every container. The directory lives inside the writable tenant root, so rebuilding the host bundles refills it on the next start.
+3. **Enter screen**: the console requests `GET /enterprise/api/harness/launch?wait=0` (202, start continues in the background), then polls `GET /enterprise/api/harness/status` until `state: ready` and navigates to `readyUrl`. Meanwhile the page shows the current stage, the elapsed seconds, and a progress bar.
+
+Verify with:
+
+```sh
+journalctl -u deepseek-harness-web.service --since '-5 min' | grep -E 'Started|dsh web:'
+du -sh /var/lib/dsh-enterprise/.node-compile-cache
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3080/enterprise/api/harness/status
+```
+
+The gap between `Started` and `dsh web:` is the console's own startup, now usually 10–20 seconds without `pnpm`. Unauthenticated `status` must answer 401.
+
+Note that a tenant boot is CPU-bound, roughly 40–80 CPU seconds per start. When host load average approaches or exceeds the core count, the observed wait multiplies; that is host contention rather than a slow launch path, so clear unrelated high-CPU processes before restarting the service again.
 
 <a id="troubleshooting"></a>
 ## Troubleshooting

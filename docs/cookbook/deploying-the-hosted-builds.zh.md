@@ -19,6 +19,7 @@ description: "部署托管的企业 Web 应用、租户运行时与 Windows 桌�
 - [3. 重启并等待租户启动](#restart)
 - [4. 打包并发布桌面端](#desktop)
 - [5. 验证部署结果](#verify)
+- [6. 启动性能与进入体验](#startup)
 - [故障排查](#troubleshooting)
 - [延伸阅读](#further-exploration)
 
@@ -69,7 +70,7 @@ systemctl restart deepseek-harness-web.service
 systemctl is-active deepseek-harness-web.service
 ```
 
-重启后，网关对该团队的首次认证请求返回 502，直到该租户容器完成启动，通常需要 30–40 秒。此时刷新页面而不是再次重启；第二次重启会丢弃正在启动的容器。
+重启后，网关对该团队的首次认证请求返回 502，直到该租户容器完成启动，通常需要 30–40 秒。此时刷新页面而不是再次重启；第二次重启会丢弃正在启动的容器。控制台现在会先渲染进入页并轮询启动状态，浏览器不会再挂在一个没有反馈的 303 请求上。
 
 <a id="desktop"></a>
 ## 4. 打包并发布桌面端
@@ -91,6 +92,27 @@ systemctl is-active deepseek-harness-web.service
 - 发送的消息在刷新后仍在：向智能体发送一条消息，刷新页面，确认会话仍留在侧栏。
 - 控制台提供新前端：`ls -l apps/enterprise/dist/assets` 显示新的哈希资源，硬刷新后能看到新布局。
 - 更新源公告新构建：`curl -s https://dev.echoai.best/desktop-updates/windows/x64/latest.yml` 中的版本正确，且 `openssl dgst -sha512 -binary Zhiliu-Setup-<version>-x64.exe | base64 -w0` 与其 `sha512` 字段一致。
+
+<a id="startup"></a>
+## 6. 启动性能与进入体验
+
+进入工作台的耗时几乎全在“租户容器冷启动”，控制台只负责把浏览器送到 `/t/<slug>/harness/`。本部署用三处配置把这段等待压到最短：
+
+1. **systemd drop-in** `/etc/systemd/system/deepseek-harness-web.service.d/10-startup.conf`：用 `node apps/cli/lib/bin.js` 直接启动，跳过 `pnpm` 包装层（它每次都会先跑一遍依赖安装检查）；启用 `NODE_COMPILE_CACHE`；并设置 `DSH_ENTERPRISE_TENANT_IDLE_MINUTES=180`，让空闲租户保留 3 小时，重复进入不再冷启动。
+2. **租户编译缓存**：`tenant-runtime` 为每个容器注入 `NODE_COMPILE_CACHE=<团队 home>/.node-compile-cache`，目录位于可写的租户根目录内。重建宿主包后，第一次启动会重新填充缓存。
+3. **进入页**：控制台先请求 `GET /enterprise/api/harness/launch?wait=0`（返回 202 并在后台启动），再轮询 `GET /enterprise/api/harness/status`，直到 `state: ready` 后跳转到 `readyUrl`。等待期间页面显示阶段文案、已等待秒数与进度条。
+
+验证方式：
+
+```sh
+journalctl -u deepseek-harness-web.service --since '-5 min' | grep -E 'Started|dsh web:'
+du -sh /var/lib/dsh-enterprise/.node-compile-cache
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3080/enterprise/api/harness/status
+```
+
+`Started` 与 `dsh web:` 之间的间隔是控制台自身的启动时间，跳过 `pnpm` 后通常在 10–20 秒。`status` 未登录时应返回 401。
+
+注意：租户启动是 CPU 密集型工作（单次约 40–80 CPU 秒）。当主机 load average 接近或超过核数时，实际等待会被拉长数倍，这是主机资源竞争而非启动路径的问题；此时应先处理主机上无关的高 CPU 进程，而不是反复重启服务。
 
 <a id="troubleshooting"></a>
 ## 故障排查

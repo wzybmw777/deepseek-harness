@@ -12,8 +12,8 @@
   en: 55c6e9e6104ff127
   zh: cb884eb2175e5a4a
 /cookbook-deploy-the-hosted-builds/table-of-contents:
-  en: c4d3b62ff128fcd4
-  zh: 128d2ad0fbc47a86
+  en: 3ae42729a39c4221
+  zh: cbf5383bb8b790d3
 /cookbook-deploy-the-hosted-builds/1-map-the-deployment:
   en: ba15bd912ccf5e47
   zh: 16756e75ce9fd382
@@ -21,14 +21,17 @@
   en: 4782ca2dce1ec149
   zh: a7068e87d3591c61
 /cookbook-deploy-the-hosted-builds/3-restart-and-wait-for-tenant-boot:
-  en: 227d7098730cae33
-  zh: 012afbbb742672bb
+  en: f51ffe43c976cb8a
+  zh: 99a68efc2117f4e3
 /cookbook-deploy-the-hosted-builds/4-package-and-publish-the-desktop-build:
   en: d79f621788c3fd89
   zh: 6368582d9b6a6dbf
 /cookbook-deploy-the-hosted-builds/5-verify-the-deployment:
-  en: 2fbe6c66095d26fc
-  zh: bf85d117e70f6398
+  en: ca4d51c9fc7b8cf9
+  zh: ee49a7a5ef0c039c
+/cookbook-deploy-the-hosted-builds/6-startup-cost-and-the-enter-experience:
+  en: e95592635332fb19
+  zh: fb1152328f084330
 /cookbook-deploy-the-hosted-builds/troubleshooting:
   en: 1f61dc5448152e98
   zh: 8c3dc595a902af1a

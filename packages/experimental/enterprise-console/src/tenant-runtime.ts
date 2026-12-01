@@ -737,6 +737,24 @@ export class TenantRuntimeManager {
   }
 
   /**
+   * Report a team's container state without starting it.
+   * @param team - team whose runtime should be inspected.
+   * @returns the readiness snapshot rendered by the launch progress screen.
+   */
+  status(team: TeamRecord): TenantRuntimeStatus {
+    const runtime = this.runtimes.get(team.id)
+    if (runtime === undefined) return { state: 'stopped' }
+    if (runtime.isReady) return this.snapshot('ready', runtime)
+    if (runtime.isStarting) return this.snapshot('starting', runtime)
+    return { state: 'stopped' }
+  }
+
+  private snapshot(state: 'starting' | 'ready', runtime: TenantRuntimeProcess): TenantRuntimeStatus {
+    const startedAt = runtime.startedAtMs
+    return startedAt === undefined ? { state } : { state, elapsedMs: Math.max(0, Date.now() - startedAt) }
+  }
+
+  /**
    * Return the authenticated lease for a team, starting its container when needed.
    * @param team - current active team record.
    * @returns a ready container lease.
