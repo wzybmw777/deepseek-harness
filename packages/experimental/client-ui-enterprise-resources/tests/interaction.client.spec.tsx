@@ -11,7 +11,7 @@ const t = makeTranslate(zh)
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 describe('conversation history', () => {
   it('restores a completed agent result and download from its persisted command reference', async () => {
-    vi.spyOn(workbenchProducts, 'job').mockResolvedValue({ id: 'job-a', agentId: 'ppt', title: '演示文稿助手', input: '季度汇报', state: 'completed', result: '## 汇报已完成\n\n- 要点一', artifact: 'presentation.pptx', charged: 2.5, error: null, createdAt: '2026-11-08T00:00:00Z' })
+    vi.spyOn(workbenchProducts, 'job').mockResolvedValue({ id: 'job-a', agentId: 'ppt', title: '演示文稿助手', input: '季度汇报', state: 'completed', result: '## 汇报已完成\n\n- 要点一', artifact: 'presentation.pptx', error: null, createdAt: '2026-11-08T00:00:00Z' })
     const props = { t, node: { args: '{"kind":"agent","jobId":"job-a"}', outcome: { kind: 'success' } } } as never
     const mounted = render(createElement(InteractionView, props))
     await screen.findByText('汇报已完成')
