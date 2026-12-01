@@ -1,5 +1,5 @@
 import { dirname, join, resolve } from 'node:path'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { load } from 'js-yaml'
 import {
+  declaresProviderRoute,
   podmanRootlessProbeArgs,
   redactTenantRuntimeText,
   tenantContainerName,
@@ -259,6 +260,24 @@ describe('tenant runtime helpers', () => {
   it('omits the model route when the catalog has no active model', () => {
     const patch = tenantRuntimePatch('/tmp/team-a/documents', '/tmp/tool.js', { baseURL: 'https://api.example.test', models: [] })
     expect(load(patch)).not.toContainEqual(expect.objectContaining({ id: 'llm-deepseek' }))
+  })
+
+  it('keeps a tenant route its own patch layers already declare', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'zhiliu-route-'))
+    const declared = join(directory, 'cordis.patch.yml')
+    await writeFile(declared, [
+      '- id: llm-deepseek',
+      '  config:',
+      '    baseURL: https://relay.example.test',
+      '    models:',
+      '      - id: relay-model',
+      '        contextWindow: 262144',
+    ].join('\n'))
+    const empty = join(directory, 'empty.yml')
+    await writeFile(empty, '- id: ui-theme\n  disabled: true\n')
+    // A tenant that names its provider keeps that route; the catalog only fills gaps.
+    expect(await declaresProviderRoute([join(directory, 'absent.yml'), empty, declared])).toBe(true)
+    expect(await declaresProviderRoute([empty, join(directory, 'absent.yml')])).toBe(false)
   })
 
   it('builds safe container names and rejects malformed suffixes', () => {

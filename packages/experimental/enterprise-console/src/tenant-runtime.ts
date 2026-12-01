@@ -175,6 +175,24 @@ export function redactTenantRuntimeText(value: string): string {
 }
 
 /**
+ * Whether a tenant's own patch layers already route the model provider.
+ *
+ * A tenant that names its provider keeps that route: it may point at a relay
+ * the catalog does not describe, and replacing it with catalog values would
+ * send the tenant's key to a provider that does not accept it. The generated
+ * route is a fallback for tenants that declare none.
+ * @param patchFiles - the tenant patch layers in load order.
+ * @returns true when one of them configures `llm-deepseek`.
+ */
+export async function declaresProviderRoute(patchFiles: readonly string[]): Promise<boolean> {
+  for (const file of patchFiles) {
+    if (!await pathExists(file)) continue
+    if (/^\s*- id: llm-deepseek$/mu.test(await readFile(file, 'utf8'))) return true
+  }
+  return false
+}
+
+/**
  * Build the per-team Loader patch applied after the shared Web profile.
  * @param documents - private tenant documents directory exposed to the workspace controller.
  * @param toolPolicyPluginEntry - built tenant tool-policy entry.
@@ -546,7 +564,9 @@ class TenantRuntimeProcess {
     await this.seedCredentials(home)
     await this.seedHomePatch(home)
     const runtimePatch = join(tenantRoot, 'runtime.patch.yml')
-    await privateFile(runtimePatch, tenantRuntimePatch(documents, TENANT_TOOL_POLICY_ENTRY, this.options.tenantLlm?.()))
+    const declaresRoute = await declaresProviderRoute([join(home, 'cordis.patch.yml'), join(profile, 'cordis.patch.yml')])
+    const llm = declaresRoute ? undefined : this.options.tenantLlm?.()
+    await privateFile(runtimePatch, tenantRuntimePatch(documents, TENANT_TOOL_POLICY_ENTRY, llm))
   }
 
   private async seedProfile(profile: string): Promise<void> {
