@@ -141,6 +141,54 @@ describe('direct Messages HTTP', () => {
     ])
   })
 
+  it('retries once with a budget the stated window can hold', async () => {
+    // The tenant failure: no window declared, so the adapter asked for the
+    // 256000 default inside a 262144 window that only the refusal names.
+    const message = "This model's maximum context length is 262144 tokens. However, you requested 256000 output tokens"
+      + ' and your prompt contains at least 6145 input tokens, for a total of at least 262145 tokens.'
+    const http = await endpoint((response, count) => {
+      if (count === 1) {
+        response.statusCode = 400
+        response.setHeader('content-type', 'application/json')
+        response.end(JSON.stringify({ error: { type: 'invalid_request_error', message } }))
+        return
+      }
+      response.end(sse(textEvents))
+    })
+    const llm = adapter({ baseURL: http.url, models: [{ id: MODEL }] })
+    const result = await assemble(llm.stream(options({ system: 's'.repeat(6_145) })))
+    expect(result.assembler.finish.kind).toBe('stop')
+    expect(http.requests).toHaveLength(2)
+    const budgets = http.requests.map(entry => entry.body.max_tokens as number)
+    expect(budgets[0]).toBe(256_000)
+    expect(budgets[1]).toBeLessThanOrEqual(262_144 - 6_145)
+    expect(budgets[1]).toBeGreaterThan(0)
+  })
+
+  it('gives an overflow refusal one retry, not a loop', async () => {
+    const message = 'This model\'s maximum context length is 262144 tokens'
+    const http = await endpoint((response) => {
+      response.statusCode = 400
+      response.setHeader('content-type', 'application/json')
+      response.end(JSON.stringify({ error: { type: 'invalid_request_error', message } }))
+    })
+    await expect(chunks(adapter({ baseURL: http.url, models: [{ id: MODEL }] }).stream(options({ system: 's'.repeat(100_000) }))))
+      .rejects.toMatchObject({ code: 'CONTEXT_WINDOW_EXCEEDED' })
+    expect(http.requests).toHaveLength(2)
+  })
+
+  it('does not spend its one retry when the stated window leaves the cap intact', async () => {
+    const message = 'This model\'s maximum context length is 262144 tokens'
+    const http = await endpoint((response) => {
+      response.statusCode = 400
+      response.setHeader('content-type', 'application/json')
+      response.end(JSON.stringify({ error: { type: 'invalid_request_error', message } }))
+    })
+    await expect(chunks(adapter({ baseURL: http.url, models: [{ id: MODEL }] }).stream(options())))
+      .rejects.toMatchObject({ code: 'CONTEXT_WINDOW_EXCEEDED' })
+    expect(http.requests).toHaveLength(1)
+  })
+
   it('uses the Messages endpoint, authentication, attribution and final usage', async () => {
     const http = await endpoint()
     const llm = adapter({ baseURL: http.url })

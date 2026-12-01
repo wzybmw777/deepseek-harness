@@ -30,6 +30,7 @@ import { SECURITY_HEADERS, sendEmpty, sendError } from './http.ts'
 import { createPlaywrightRuntimeFactory, RemoteBrowserPool } from './remote-browser.ts'
 import { TENANT_ROOT } from './tenant-paths.ts'
 import { TenantGateway } from './tenant-router.ts'
+import { tenantLlmRoute } from './tenant-llm.ts'
 import { TenantRuntimeManager, type TenantRuntimeConfig } from './tenant-runtime.ts'
 import { VerificationService, createWebhookVerificationDelivery } from './verification.ts'
 
@@ -401,6 +402,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   const runtime = new TenantRuntimeManager({
     config: tenantRuntimeConfig(ctx, config, pluginRoot),
     pluginPolicy: () => tenantPluginPolicy(opened.store.snapshot(), pluginRoot),
+    tenantLlm: () => tenantLlmRoute(opened.store.snapshot()),
     logger: {
       info: (message) => { ctx.logger.info(message) },
       warn: (error) => { ctx.logger.warn(error) },

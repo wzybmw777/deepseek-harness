@@ -11,10 +11,10 @@ import { MESSAGES_FILES_BETA, MESSAGES_TOOL_CHANGES_BETA, messagesApiRoot } from
 import { FileResolutionFailure, RequestFiles } from './request-files.ts'
 import { prepareRequestExtensions } from './request-extensions.ts'
 import { imagePricing, inlineImages, prepareFileIds, prepareImages } from './images.ts'
-import { serialize } from './serialize.ts'
+import { outputBudget, serialize } from './serialize.ts'
 import { parseSse } from './sse.ts'
 import { translate } from './translate.ts'
-import { providerError, providerErrorDetail } from './transport.ts'
+import { providerError, providerErrorDetail, statedContextWindow } from './transport.ts'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { resolveRequestImageTarget } from './request-pricing.ts'
 
@@ -102,6 +102,10 @@ export class DeepSeekAdapter<C extends Connection = Connection> extends LlmAdapt
       },
       connection.filePolicy, connection.filesApiTimeoutMs, signal, activity)
       let inline = false
+      // One bounded recovery: an overflow refusal can name the window the
+      // route never declared, and the next attempt then asks for a cap that fits.
+      let budget: number | undefined
+      let overflowRetried = false
       while (true) {
         signal.throwIfAborted()
         files.beginAttempt()
@@ -116,7 +120,8 @@ export class DeepSeekAdapter<C extends Connection = Connection> extends LlmAdapt
           }
         }
         const history = inline ? inlineImages(messages, versions, connection) : messages
-        const body = serialize(options, connection, history, versions, this.imageAccess, (reason) => {
+        const attempt = budget === undefined ? options : { ...options, maxTokens: budget }
+        const body = serialize(attempt, connection, history, versions, this.imageAccess, (reason) => {
           this.dependencies.onReplayDegrade?.({ provider: options.provider, model: options.model, reason })
         }, fileIds)
         const requestIdentity: Omit<DeepSeekLlmApiExtensionRequest, 'body'> = {
@@ -162,6 +167,19 @@ export class DeepSeekAdapter<C extends Connection = Connection> extends LlmAdapt
           if (await files.retry(detail)) continue
           const failure = providerError(raw, response.status, response.headers)
           const message = files.errorMessage(response.status, failure.message, detail)
+          if (failure.code === 'CONTEXT_WINDOW_EXCEEDED' && !overflowRetried) {
+            const window = statedContextWindow(message) ?? connection.models.find(entry => entry.id === options.model)?.contextWindow
+            if (window !== undefined) {
+              const route = connection.models.find(entry => entry.id === options.model)
+              const requested = options.maxTokens ?? route?.maxTokens ?? connection.maxTokens
+              const retryBudget = outputBudget(window, body, requested)
+              if (retryBudget < body.max_tokens) {
+                overflowRetried = true
+                budget = retryBudget
+                continue
+              }
+            }
+          }
           throw new LlmError(message, failure.code, { ...failure.failure, cause: new Error(text) })
         }
         await extensions.accept()

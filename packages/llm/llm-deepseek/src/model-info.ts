@@ -76,7 +76,10 @@ export function modelInfo(
       ? { provider, id: model, name: model, inputModalities: ['text' as const] }
       : catalogModelInfo(provider, configured),
     context: { contextWindow },
-    defaultMaxTokens: configured?.maxTokens ?? connection.maxTokens,
+    // An output cap at or above the window can never fit its own input, so the
+    // advertised default never exceeds the window; the serializer still trims
+    // it further to what this request's input leaves free.
+    defaultMaxTokens: Math.min(configured?.maxTokens ?? connection.maxTokens, contextWindow),
     ...configured?.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: configured.systemPromptUpdate },
     ...configured?.toolUpdate === undefined ? {} : { toolUpdate: configured.toolUpdate },
     ...connection.defaults.thinking === 'disabled'
