@@ -79,7 +79,10 @@ export class AgentPresetRegistry extends TypertRemoteService {
   }
 
   /** Default preset for a subsequently created session. */
-  get defaultId(): string { return this.config.selectedDefault.get() ?? this.config.default }
+  get defaultId(): string {
+    const selected = this.config.selectedDefault.get()
+    return selected !== undefined && this.definitions.has(selected) ? selected : this.config.default
+  }
 
   /**
    * Read the preset recorded for a Session, including selections no longer in the roster.

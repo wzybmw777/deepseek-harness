@@ -4,6 +4,7 @@
 - insert:
     - id: preset-minimal
       name: '@deepseek-ai/dsh-agent-preset'
+      disabled: !!js "ctx.get('profileContext')?.name === 'desktop'"
       config:
         id: minimal
         order: 3
