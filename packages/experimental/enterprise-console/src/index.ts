@@ -16,6 +16,7 @@ import type {} from '@deepseek-ai/dsh-web-app'
 import z from '@deepseek-ai/schemastery'
 import { EnterpriseApi } from './api.ts'
 import { loadAgentCatalogSeed } from './agent-catalog.ts'
+import { DesktopBridge } from './desktop-bridge.ts'
 import { ProductApi } from './product-api.ts'
 import { ProductStore } from './product-store.ts'
 import { ProductRuntime } from './product-runtime.ts'
@@ -424,6 +425,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     products?.close()
     await opened.store.close()
   }, 'enterprise-console: runtimes and durable storage')
+  const plugins = new SharedEnterprisePluginInstaller(pluginRoot, config.tenantSourceRoot)
   const api = await EnterpriseApi.create({
     product: await (async () => {
       const agentCatalog = await loadAgentCatalogSeed(config.productAgentCatalog, (message) => { ctx.logger.warn(message) })
@@ -445,7 +447,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     tenantPath: team => `${publicPathPrefix}${TENANT_ROOT}/${team.slug}/harness/`,
     prepareTenant: team => gateway.prepare(team),
     tenantStatus: team => gateway.status(team),
-    plugins: new SharedEnterprisePluginInstaller(pluginRoot, config.tenantSourceRoot),
+    plugins,
     pluginsChanged: () => runtime.refresh(),
     verification: new VerificationService(config.verificationWebhookUrl === undefined ? {} : {
       delivery: createWebhookVerificationDelivery({
@@ -456,6 +458,24 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     remoteBrowser,
     logger: { warn: (error) => { ctx.logger.warn(error) } },
   })
+  // Repair the shared store's framework links for plugins installed before this ran.
+  try {
+    await plugins.ensureFrameworkLinks()
+  } catch (error) {
+    ctx.logger.warn(`enterprise plugins: framework links unavailable: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  const desktopBridge = new DesktopBridge({
+    publicPathPrefix,
+    dataDir: config.dataDir,
+    store: opened.store,
+    authenticate: request => api.authenticateRequest(request),
+    logger: { info: (message) => { ctx.logger.info(message) }, warn: (error) => { ctx.logger.warn(error) } },
+  })
+  ctx.effect(() => () => { desktopBridge.close() }, 'enterprise-console: desktop bridge')
+  ctx.effect(() => ctx.webServer.registerUpgrade({
+    path: desktopBridge.bridgePath,
+    handler: (request, socket, head) => desktopBridge.handleUpgrade(request, socket, head),
+  }), 'enterprise-console: desktop bridge socket')
   const assets = new ConsoleAssets(config.distRoot, publicPathPrefix)
   const handler = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const url = new URL(request.url ?? '/', 'http://enterprise.local')
@@ -464,6 +484,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         'cache-control': 'no-store',
         'content-type': 'text/javascript; charset=utf-8',
       })
+      return
+    }
+    if (url.pathname === desktopBridge.execPath) {
+      await desktopBridge.handleExec(request, response)
       return
     }
     if (url.pathname === API_ROOT || url.pathname.startsWith(`${API_ROOT}/`)) {
