@@ -1,14 +1,18 @@
 /** Shared enterprise plugin installation used by every tenant profile. */
 
 import { spawn } from 'node:child_process'
+import type { Dirent } from 'node:fs'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, readdir, realpath, symlink, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 const OUTPUT_LIMIT_BYTES = 65_536
 const INSTALL_TIMEOUT_MS = 10 * 60_000
 const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/u
 const VERSION = /^[A-Za-z0-9._^~*<>=|+-]+$/u
+const FRAMEWORK_SCOPE = '@deepseek-ai'
+const VENDOR_PACKAGES = ['cordis', 'cosmokit', 'schemastery'] as const
+const WORKSPACE_SCAN_DEPTH = 4
 
 /** Registry package requested by an enterprise administrator. */
 export interface EnterprisePluginSpec {
@@ -99,6 +103,100 @@ function run(command: string, args: readonly string[], cwd: string): Promise<str
   })
 }
 
+async function listDirectory(path: string): Promise<Dirent[]> {
+  try {
+    return await readdir(path, { withFileTypes: true })
+  } catch {
+    return []
+  }
+}
+
+async function readPackageName(root: string): Promise<string | undefined> {
+  try {
+    const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')) as { name?: unknown }
+    return typeof manifest.name === 'string' ? manifest.name : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Collect every `@deepseek-ai/*` package this checkout builds.
+ *
+ * The published plugin dependencies expect the harness framework packages as
+ * peers, and some of them (`dsh-session`, `dsh-scope`, …) only exist as
+ * workspace packages, never inside `node_modules/@deepseek-ai`.
+ */
+async function workspaceFrameworkPackages(sourceRoot: string): Promise<Map<string, string>> {
+  const found = new Map<string, string>()
+  const visit = async (directory: string, depth: number): Promise<void> => {
+    for (const entry of await listDirectory(directory)) {
+      const skip = !entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'node_modules'
+        || entry.name === 'lib' || entry.name === 'dist'
+      if (skip) continue
+      const packageRoot = join(directory, entry.name)
+      const name = await readPackageName(packageRoot)
+      if (name !== undefined && name.startsWith(`${FRAMEWORK_SCOPE}/`)) found.set(name, packageRoot)
+      if (depth < WORKSPACE_SCAN_DEPTH) await visit(packageRoot, depth + 1)
+    }
+  }
+  await visit(join(sourceRoot, 'packages'), 0)
+  return found
+}
+
+async function installLink(directory: string, packageName: string, source: string): Promise<boolean> {
+  const destination = join(directory, packageName.slice(FRAMEWORK_SCOPE.length + 1))
+  let existing: Awaited<ReturnType<typeof lstat>> | undefined
+  try {
+    existing = await lstat(destination)
+  } catch {
+    existing = undefined
+  }
+  // A real directory here belongs to pnpm's own dependency tree; leave it alone.
+  if (existing !== undefined && !existing.isSymbolicLink()) return false
+  const resolvedSource = await realpath(source)
+  if (existing !== undefined) {
+    const resolvedDestination = await realpath(destination).catch(() => undefined)
+    if (resolvedDestination === resolvedSource) return false
+    await unlink(destination)
+  }
+  await symlink(resolvedSource, destination, 'dir')
+  return true
+}
+
+/**
+ * Link the checkout's framework packages into a shared plugin store.
+ *
+ * pnpm prunes packages that its own lockfile does not list, so this must run
+ * after every install and removal, not once at bootstrap. The links make the
+ * store self-sufficient for plugins that import `@deepseek-ai/*` peers at
+ * runtime; without them Cordis skips the plugin entry with
+ * "1 entry did not activate".
+ *
+ * @param root - private directory containing the shared package project.
+ * @param sourceRoot - checkout holding the framework packages.
+ * @returns how many links were created or repaired.
+ */
+export async function linkFrameworkPackages(root: string, sourceRoot: string): Promise<number> {
+  const wanted = await workspaceFrameworkPackages(sourceRoot)
+  const installedScope = join(sourceRoot, 'node_modules', FRAMEWORK_SCOPE)
+  for (const entry of await listDirectory(installedScope)) {
+    if (entry.name.startsWith('.')) continue
+    wanted.set(`${FRAMEWORK_SCOPE}/${entry.name}`, join(installedScope, entry.name))
+  }
+  for (const name of VENDOR_PACKAGES) {
+    const directory = join(sourceRoot, 'vendor', name)
+    if (existsSync(join(directory, 'package.json'))) wanted.set(`${FRAMEWORK_SCOPE}/${name}`, directory)
+  }
+  const scopeDirectory = join(root, 'node_modules', FRAMEWORK_SCOPE)
+  await mkdir(scopeDirectory, { recursive: true })
+  let linked = 0
+  for (const [name, source] of wanted) {
+    if (await installLink(scopeDirectory, name, source)) linked += 1
+  }
+  return linked
+}
+
 /** Install one shared package tree that tenant profiles link into read-only mounts. */
 export class SharedEnterprisePluginInstaller implements EnterprisePluginInstaller {
   private queue: Promise<void> = Promise.resolve()
@@ -118,6 +216,7 @@ export class SharedEnterprisePluginInstaller implements EnterprisePluginInstalle
       await this.ensureRoot()
       const invocation = pnpmInvocation(this.sourceRoot, ['add', parsed.spec, '--save-exact'])
       await run(invocation.command, invocation.args, this.root)
+      await this.relink(`已安装 ${parsed.name}，但无法链接框架依赖`)
       let manifest: InstalledManifest
       try {
         manifest = JSON.parse(await readFile(join(this.root, 'node_modules', parsed.name, 'package.json'), 'utf8')) as InstalledManifest
@@ -141,6 +240,11 @@ export class SharedEnterprisePluginInstaller implements EnterprisePluginInstalle
     return this.serialized(async () => { await this.removeNow(packageName) })
   }
 
+  /** Repair the store's framework links for plugins installed before this fix. */
+  ensureFrameworkLinks(): Promise<void> {
+    return this.serialized(async () => { await this.relink('无法链接框架依赖') })
+  }
+
   private async ensureRoot(): Promise<void> {
     await mkdir(this.root, { recursive: true, mode: 0o700 })
     const manifest = join(this.root, 'package.json')
@@ -149,11 +253,22 @@ export class SharedEnterprisePluginInstaller implements EnterprisePluginInstalle
     }
   }
 
+  private async relink(message: string): Promise<void> {
+    // `package.json` marks a store that at least one install has initialised.
+    if (!existsSync(join(this.root, 'package.json'))) return
+    try {
+      await linkFrameworkPackages(this.root, this.sourceRoot)
+    } catch (error) {
+      throw new Error(`${message}：${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
   private async removeNow(packageName: string): Promise<void> {
     if (!PACKAGE_NAME.test(packageName)) throw new Error('插件包名无效')
     if (!existsSync(join(this.root, 'node_modules', packageName))) return
     const invocation = pnpmInvocation(this.sourceRoot, ['remove', packageName])
     await run(invocation.command, invocation.args, this.root)
+    await this.relink(`已卸载 ${packageName}，但无法重建框架依赖链接`)
   }
 
   private serialized<T>(operation: () => Promise<T>): Promise<T> {
