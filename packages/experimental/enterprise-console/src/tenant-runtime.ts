@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { dump, load } from 'js-yaml'
 import type { TeamRecord } from './types.ts'
 import { applyTenantPluginPolicy, type TenantPluginPolicy } from './plugin-policy.ts'
+import { seedDesktopShim } from './desktop-shim.ts'
 import { tenantHarnessPath } from './tenant-paths.ts'
 
 const CONTAINER_PORT = 3000
@@ -112,6 +113,14 @@ export interface TenantLlmRoute {
   readonly models: readonly TenantLlmModel[]
 }
 
+/** Coordinates a tenant's local driver shim needs to reach the desktop bridge. */
+export interface DesktopShimSource {
+  /** Absolute URL of the bridge's exec endpoint. */
+  readonly execUrl: string
+  /** Per-team token the bridge accepts. */
+  tokenFor(teamId: string): Promise<string>
+}
+
 /** Public construction settings for the tenant container pool. */
 export interface TenantRuntimeManagerOptions {
   /** Deployment and container-lifecycle settings. */
@@ -125,6 +134,8 @@ export interface TenantRuntimeManagerOptions {
    * unbounded one.
    */
   readonly tenantLlm?: () => TenantLlmRoute | undefined
+  /** Desktop driver bridge that tenant `cua-driver` shims relay calls to. */
+  readonly desktopShim?: () => DesktopShimSource | undefined
   /** Destination for lifecycle messages and redacted failures. */
   readonly logger: TenantRuntimeLogger
 }
@@ -559,6 +570,18 @@ class TenantRuntimeProcess {
       join(home, '.cache'), join(home, '.local', 'state')]) {
       await privateDirectory(path)
     }
+    const shim = this.options.desktopShim?.()
+    if (shim !== undefined) {
+      try {
+        await seedDesktopShim(home, {
+          url: shim.execUrl,
+          team: this.team.slug,
+          token: await shim.tokenFor(this.team.id),
+        })
+      } catch (error) {
+        this.options.logger.warn(error instanceof Error ? error : new Error(String(error)))
+      }
+    }
     await this.seedProfile(profile)
     await applyTenantPluginPolicy(profile, this.options.pluginPolicy())
     await this.seedCredentials(home)
@@ -863,6 +886,7 @@ export class TenantRuntimeManager {
       const runtime = new TenantRuntimeProcess({
         config: this.options.config,
         pluginPolicy: this.options.pluginPolicy,
+        ...(this.options.desktopShim === undefined ? {} : { desktopShim: this.options.desktopShim }),
         logger: this.options.logger,
         ports: this.ports,
         releasePort: (port) => { this.ports.delete(port) },

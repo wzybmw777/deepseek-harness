@@ -610,7 +610,7 @@ export class DesktopBridge {
     return team !== undefined && team.status === 'active' ? team : undefined
   }
 
-  private async tokenFor(teamId: string): Promise<string> {
+  async tokenFor(teamId: string): Promise<string> {
     const secret = await this.loadSecret()
     return createHmac('sha256', secret).update(`desktop-bridge.${teamId}`).digest('hex').slice(0, 32)
   }

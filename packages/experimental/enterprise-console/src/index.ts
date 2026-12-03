@@ -400,10 +400,19 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     navigationTimeoutMs: config.browserNavigationTimeoutMs,
     blockedOrigins: [publicOrigin],
   }))
+  const desktopBridgeForShims: { current?: DesktopBridge } = {}
   const runtime = new TenantRuntimeManager({
     config: tenantRuntimeConfig(ctx, config, pluginRoot),
     pluginPolicy: () => tenantPluginPolicy(opened.store.snapshot(), pluginRoot),
     tenantLlm: () => tenantLlmRoute(opened.store.snapshot()),
+    desktopShim: () => {
+      const bridge = desktopBridgeForShims.current
+      if (bridge === undefined) return undefined
+      return {
+        execUrl: new URL(bridge.execPath, publicOrigin).href,
+        tokenFor: (teamId: string) => bridge.tokenFor(teamId),
+      }
+    },
     logger: {
       info: (message) => { ctx.logger.info(message) },
       warn: (error) => { ctx.logger.warn(error) },
@@ -471,6 +480,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     authenticate: request => api.authenticateRequest(request),
     logger: { info: (message) => { ctx.logger.info(message) }, warn: (error) => { ctx.logger.warn(error) } },
   })
+  desktopBridgeForShims.current = desktopBridge
   ctx.effect(() => () => { desktopBridge.close() }, 'enterprise-console: desktop bridge')
   ctx.effect(() => ctx.webServer.registerUpgrade({
     path: desktopBridge.bridgePath,
