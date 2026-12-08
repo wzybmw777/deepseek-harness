@@ -58,16 +58,25 @@ jobs:
           clean: true
 
       - name: 生成 .env.windows（Git ignored，打包必需）
+        env:
+          ZHL_APP_ID: ${{ vars.ZHILIU_DESKTOP_APP_ID }}
+          ZHL_UPDATE_ENV: ${{ vars.ZHILIU_UPDATE_ENV }}
+          ZHL_ORIGIN: ${{ vars.ZHILIU_UPDATE_ORIGIN }}
+          ZHL_RELEASE_ID: ${{ vars.ZHILIU_RELEASE_ID }}
         run: |
+          $appId = if ($env:ZHL_APP_ID) { $env:ZHL_APP_ID } else { 'best.echoai.zhiliu' }
+          $updEnv = if ($env:ZHL_UPDATE_ENV) { $env:ZHL_UPDATE_ENV } else { 'test' }
+          $origin = if ($env:ZHL_ORIGIN) { $env:ZHL_ORIGIN } else { 'https://dev.echoai.best' }
+          $relId = if ($env:ZHL_RELEASE_ID) { $env:ZHL_RELEASE_ID } else { '8f3a1c5e9b7d2406a1c8e5f3b9d7240a' }
           $content = @(
-            'DSH_DESKTOP_APP_ID=${{ vars.ZHILIU_DESKTOP_APP_ID || ''best.echoai.zhiliu'' }}',
-            'DSH_DESKTOP_AUTO_UPDATE_ENV=${{ vars.ZHILIU_UPDATE_ENV || ''test'' }}',
-            'DOWNLOAD_TEST_ORIGIN=${{ vars.ZHILIU_DOWNLOAD_ORIGIN || ''https://dev.echoai.best'' }}',
-            'DOWNLOAD_TEST_RELEASE_ID=${{ vars.ZHILIU_RELEASE_ID || ''8f3a1c5e9b7d2406a1c8e5f3b9d7240a'' }}',
+            "DSH_DESKTOP_APP_ID=$appId",
+            "DSH_DESKTOP_AUTO_UPDATE_ENV=$updEnv",
+            "DOWNLOAD_TEST_ORIGIN=$origin",
+            "DOWNLOAD_TEST_RELEASE_ID=$relId",
             'DSH_DESKTOP_NPM_REGISTRY=https://registry.npmmirror.com',
-            'DSH_DESKTOP_MANDATORY_UPDATE_TEST_ORIGIN=${{ vars.ZHILIU_UPDATE_ORIGIN || ''https://dev.echoai.best'' }}',
-            'DSH_DESKTOP_MANDATORY_UPDATE_PROD_ORIGIN=${{ vars.ZHILIU_UPDATE_ORIGIN || ''https://dev.echoai.best'' }}',
-            'DSH_DESKTOP_MANDATORY_UPDATE_CONFIG={"allowedAuthOrigins":["${{ vars.ZHILIU_UPDATE_ORIGIN || ''https://dev.echoai.best'' }}"]}',
+            "DSH_DESKTOP_MANDATORY_UPDATE_TEST_ORIGIN=$origin",
+            "DSH_DESKTOP_MANDATORY_UPDATE_PROD_ORIGIN=$origin",
+            ('DSH_DESKTOP_MANDATORY_UPDATE_CONFIG={"allowedAuthOrigins":["' + $origin + '"]}'),
             'DSH_DESKTOP_WINDOWS_COMPRESSION_LEVEL=3',
             'DSH_DESKTOP_WINDOWS_SIGNATURE_CACHE_CONCURRENCY=4'
           )
