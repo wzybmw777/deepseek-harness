@@ -37,7 +37,7 @@ describe('tenant model route', () => {
 
   it('skips models whose channel is inactive and reports nothing when none is left', () => {
     expect(tenantLlmRoute(catalog([channel({ status: 'disabled' })], [model()]))).toBeUndefined()
-    expect(tenantLlmRoute(catalog([channel()], [model({ status: 'draft' })]))).toBeUndefined()
+    expect(tenantLlmRoute(catalog([channel()], [model({ status: 'disabled' })]))).toBeUndefined()
     expect(tenantLlmRoute(catalog([], []))).toBeUndefined()
   })
 
