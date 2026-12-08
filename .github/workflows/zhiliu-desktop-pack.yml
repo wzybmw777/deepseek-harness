@@ -99,6 +99,18 @@ jobs:
       - name: 安装依赖
         run: pnpm install --frozen-lockfile
 
+      - name: 预热 host 类型产物
+        run: |
+          # 1) tsbuildinfo 残留会让 tsc 认为 up-to-date 而跳过产物生成，必须先清掉
+          $ws = "${{ github.workspace }}"
+          Get-ChildItem -Path "$ws\packages", "$ws\apps", "$ws\vendor" -Recurse -Filter "*.tsbuildinfo" -File -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+          # 2) agent-hub-bundle 不在 tsconfig.host.json 的 references 内，需单独编译，否则 host face 的 tsdown 报 UNRESOLVED_ENTRY
+          pnpm exec tsc -b packages/experimental/agent-hub-bundle/tsconfig.json
+          if (-not (Test-Path "$ws\packages\experimental\agent-hub-bundle\lib\types\index.js")) {
+            throw 'agent-hub-bundle lib/types/index.js missing'
+          }
+
       - name: 打包（unsigned）
         if: ${{ inputs.unsigned != false }}
         env:
