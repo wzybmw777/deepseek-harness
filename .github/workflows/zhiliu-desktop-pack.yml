@@ -23,7 +23,12 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NODE_OPTIONS: '--max-old-space-size=12288'
+  # Node 24 的全局 fetch 默认不读环境代理，--use-env-proxy 才能让 @electron/get 下载成功
+  NODE_OPTIONS: '--max-old-space-size=12288 --use-env-proxy'
+  HTTP_PROXY: 'http://127.0.0.1:7897'
+  HTTPS_PROXY: 'http://127.0.0.1:7897'
+  NO_PROXY: 'localhost,127.0.0.1,192.168.0.0/16,.npmmirror.com,.taobao.org'
+  ELECTRON_MIRROR: 'https://npmmirror.com/mirrors/electron/'
   # 缓存目录必须是 ASCII 路径：pnpm store 在含中文路径下会 EPERM / SQLITE 打不开
   ZHL_CACHE: 'E:\zbuild\desktop-cache'
   ZHL_PWSH: 'E:\tools\pwsh7'
