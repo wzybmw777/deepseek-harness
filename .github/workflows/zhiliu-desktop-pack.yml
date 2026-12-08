@@ -1,0 +1,125 @@
+# 织流桌面客户端打包（Windows x64）
+# 运行机：self-hosted runner，labels = [self-hosted, Windows, X64, zhiliu-win-package]
+# 前置条件与踩坑清单见 docs/zhiliu/P3-打包实测报告（运维目录内）
+name: zhiliu-desktop-pack
+
+on:
+  workflow_dispatch:
+    inputs:
+      unsigned:
+        description: '产出 unsigned 安装包（无证书时保持 true）'
+        type: boolean
+        default: true
+      keep_worktree:
+        description: '失败时保留打包中间产物'
+        type: boolean
+        default: false
+  push:
+    tags:
+      - 'zhiliu-v*'
+
+concurrency:
+  group: zhiliu-desktop-pack-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_OPTIONS: '--max-old-space-size=12288'
+  # 缓存目录必须是 ASCII 路径：pnpm store 在含中文路径下会 EPERM / SQLITE 打不开
+  ZHL_CACHE: 'E:\zbuild\desktop-cache'
+
+jobs:
+  build-windows:
+    name: Windows x64 打包
+    runs-on: [self-hosted, Windows, X64, zhiliu-win-package]
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: 环境自检
+        run: |
+          Write-Host "workspace: ${{ github.workspace }}"
+          Write-Host "OS: $([System.Environment]::OSVersion.VersionString)"
+          node --version
+          pnpm --version
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw '缺少 VS C++ Build Tools（VC.Tools.x86.x64）' }
+          Write-Host "VS: $vs"
+          New-Item -ItemType Directory -Force "${{ env.ZHL_CACHE }}" | Out-Null
+          $free = (Get-PSDrive E).Free / 1GB
+          Write-Host ("E: 可用 {0:N1} GB" -f $free)
+          if ($free -lt 20) { throw 'E: 剩余空间不足 20 GB' }
+
+      - name: 检出源码（保留 .git，打包要读 commit）
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          clean: true
+
+      - name: 生成 .env.windows（Git ignored，打包必需）
+        run: |
+          $content = @(
+            'DSH_DESKTOP_APP_ID=${{ vars.ZHILIU_DESKTOP_APP_ID || ''best.echoai.zhiliu'' }}',
+            'DSH_DESKTOP_AUTO_UPDATE_ENV=${{ vars.ZHILIU_UPDATE_ENV || ''test'' }}',
+            'DOWNLOAD_TEST_ORIGIN=${{ vars.ZHILIU_DOWNLOAD_ORIGIN || ''https://dev.echoai.best'' }}',
+            'DOWNLOAD_TEST_RELEASE_ID=${{ vars.ZHILIU_RELEASE_ID || ''8f3a1c5e9b7d2406a1c8e5f3b9d7240a'' }}',
+            'DSH_DESKTOP_NPM_REGISTRY=https://registry.npmmirror.com',
+            'DSH_DESKTOP_MANDATORY_UPDATE_TEST_ORIGIN=${{ vars.ZHILIU_UPDATE_ORIGIN || ''https://dev.echoai.best'' }}',
+            'DSH_DESKTOP_MANDATORY_UPDATE_PROD_ORIGIN=${{ vars.ZHILIU_UPDATE_ORIGIN || ''https://dev.echoai.best'' }}',
+            'DSH_DESKTOP_MANDATORY_UPDATE_CONFIG={"allowedAuthOrigins":["${{ vars.ZHILIU_UPDATE_ORIGIN || ''https://dev.echoai.best'' }}"]}',
+            'DSH_DESKTOP_WINDOWS_COMPRESSION_LEVEL=3',
+            'DSH_DESKTOP_WINDOWS_SIGNATURE_CACHE_CONCURRENCY=4'
+          )
+          Set-Content -Path "${{ github.workspace }}\apps\desktop\.env.windows" -Value $content -Encoding utf8
+          Get-Content "${{ github.workspace }}\apps\desktop\.env.windows"
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 打包（unsigned）
+        if: ${{ inputs.unsigned != false }}
+        env:
+          DSH_DESKTOP_PACKAGE_CACHE_DIR: ${{ env.ZHL_CACHE }}
+        run: pnpm run package:desktop:win:x64:unsigned
+
+      - name: 打包（签名）
+        if: ${{ inputs.unsigned == false }}
+        env:
+          DSH_DESKTOP_PACKAGE_CACHE_DIR: ${{ env.ZHL_CACHE }}
+          DSH_DESKTOP_WINDOWS_SIGN_CERT: ${{ secrets.ZHILIU_WIN_SIGN_CERT_BASE64 }}
+          DSH_DESKTOP_WINDOWS_SIGN_PASSWORD: ${{ secrets.ZHILIU_WIN_SIGN_PASSWORD }}
+        run: pnpm run package:desktop:win:x64
+
+      - name: 汇总产物
+        id: collect
+        run: |
+          $dir = "${{ github.workspace }}\apps\desktop\.desktop-build\targets\win-x64\unsigned-artifacts"
+          if (-not (Test-Path $dir)) {
+            $dir = "${{ github.workspace }}\apps\desktop\.desktop-build\targets\win-x64\artifacts"
+          }
+          $files = Get-ChildItem $dir -File | Where-Object { $_.Extension -in '.exe', '.blockmap', '.yml' }
+          $files | ForEach-Object {
+            Write-Host ("{0}  {1:N1} MB" -f $_.Name, ($_.Length / 1MB))
+            Write-Host ("  sha256=" + (Get-FileHash $_.FullName -Algorithm SHA256).Hash)
+          }
+          "artifact_dir=$dir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "exe_name=$(($files | Where-Object Extension -eq '.exe' | Select-Object -First 1).Name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: 上传安装包
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhiliu-desktop-win-x64
+          path: |
+            ${{ steps.collect.outputs.artifact_dir }}/*.exe
+            ${{ steps.collect.outputs.artifact_dir }}/*.blockmap
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 失败时保留证据
+        if: failure() && inputs.keep_worktree
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhiliu-pack-evidence
+          path: ${{ github.workspace }}\apps\desktop\.desktop-build\packaging-runs
+          retention-days: 7
