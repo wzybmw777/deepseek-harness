@@ -57,11 +57,18 @@ jobs:
           Write-Host ("E: free {0:N1} GB" -f $free)
           if ($free -lt 20) { throw 'E: less than 20 GB free' }
 
-      - name: 检出源码（保留 .git，打包要读 commit）
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          clean: true
+      - name: 检出源码（保留 .git 与 node_modules）
+        run: |
+          # 不用 actions/checkout：它默认 clean 会把 10 GB node_modules 全删再拉，慢十几分钟
+          $ws = "${{ github.workspace }}"
+          if (-not (Test-Path "$ws\.git")) {
+            git init $ws | Out-Null
+          }
+          git -C $ws remote remove origin 2>$null
+          git -C $ws remote add origin https://github.com/${{ github.repository }}.git
+          git -C $ws fetch --depth 1 --no-tags origin ${{ github.sha }}
+          git -C $ws checkout -f --detach ${{ github.sha }}
+          git -C $ws log --oneline -1
 
       - name: 生成 .env.windows（Git ignored，打包必需）
         env:
