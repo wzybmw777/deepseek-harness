@@ -71,7 +71,9 @@ jobs:
           }
           git -C $ws remote remove origin 2>$null
           git -C $ws remote add origin https://github.com/${{ github.repository }}.git
-          git -C $ws fetch --depth 1 --no-tags origin ${{ github.sha }}
+          # runner 进程的 HOME 不是 E:\cad，读不到全局代理配置，必须逐条 -c 注入
+          $proxyArgs = @('-c', "http.https://github.com.proxy=$env:HTTPS_PROXY")
+          git -C $ws @proxyArgs fetch --depth 1 --no-tags origin ${{ github.sha }}
           if ($LASTEXITCODE -ne 0) { throw "git fetch failed ($LASTEXITCODE)" }
           git -C $ws checkout -f --detach ${{ github.sha }}
           if ($LASTEXITCODE -ne 0) { throw "git checkout failed ($LASTEXITCODE)" }
