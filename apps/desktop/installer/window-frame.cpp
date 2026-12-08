@@ -7,6 +7,10 @@
 #include <objidl.h>
 #include <commctrl.h>
 #include <dwmapi.h>
+// Windows SDK 10.0.19041 gdiplus headers call unqualified min before <algorithm> is reached.
+#include <algorithm>
+using std::max;
+using std::min;
 #include <gdiplus.h>
 #include <new>
 #include <algorithm>
