@@ -1,6 +1,6 @@
 # 织流桌面客户端打包（Windows x64）
 # 运行机：self-hosted runner，labels = [self-hosted, Windows, X64, zhiliu-win-package]
-# 前置条件与踩坑清单见 docs/zhiliu/P3-打包实测报告（运维目录内）
+# 前置条件与踩坑清单见运维目录内 zhiliu-P3-打包实测报告.md
 name: zhiliu-desktop-pack
 
 on:
@@ -26,6 +26,7 @@ env:
   NODE_OPTIONS: '--max-old-space-size=12288'
   # 缓存目录必须是 ASCII 路径：pnpm store 在含中文路径下会 EPERM / SQLITE 打不开
   ZHL_CACHE: 'E:\zbuild\desktop-cache'
+  ZHL_PWSH: 'E:\tools\pwsh7'
 
 jobs:
   build-windows:
@@ -34,22 +35,27 @@ jobs:
     timeout-minutes: 120
     defaults:
       run:
-        shell: pwsh
+        shell: powershell
 
     steps:
       - name: 环境自检
         run: |
           Write-Host "workspace: ${{ github.workspace }}"
           Write-Host "OS: $([System.Environment]::OSVersion.VersionString)"
+          $pwshDir = "${{ env.ZHL_PWSH }}"
+          if (-not (Test-Path "$pwshDir\pwsh.exe")) { throw "missing PowerShell 7 at $pwshDir\pwsh.exe" }
+          $pwshDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          $env:PATH = "$pwshDir;$env:PATH"
+          & "$pwshDir\pwsh.exe" -NoLogo -Command '$PSVersionTable.PSVersion.ToString()'
           node --version
           pnpm --version
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (-not $vs) { throw '缺少 VS C++ Build Tools（VC.Tools.x86.x64）' }
+          if (-not $vs) { throw 'missing VS C++ Build Tools (VC.Tools.x86.x64)' }
           Write-Host "VS: $vs"
           New-Item -ItemType Directory -Force "${{ env.ZHL_CACHE }}" | Out-Null
           $free = (Get-PSDrive E).Free / 1GB
-          Write-Host ("E: 可用 {0:N1} GB" -f $free)
-          if ($free -lt 20) { throw 'E: 剩余空间不足 20 GB' }
+          Write-Host ("E: free {0:N1} GB" -f $free)
+          if ($free -lt 20) { throw 'E: less than 20 GB free' }
 
       - name: 检出源码（保留 .git，打包要读 commit）
         uses: actions/checkout@v4
@@ -112,8 +118,8 @@ jobs:
             Write-Host ("{0}  {1:N1} MB" -f $_.Name, ($_.Length / 1MB))
             Write-Host ("  sha256=" + (Get-FileHash $_.FullName -Algorithm SHA256).Hash)
           }
-          "artifact_dir=$dir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "exe_name=$(($files | Where-Object Extension -eq '.exe' | Select-Object -First 1).Name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "artifact_dir=$dir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "exe_name=$(($files | Where-Object Extension -eq '.exe' | Select-Object -First 1).Name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: 上传安装包
         uses: actions/upload-artifact@v4
