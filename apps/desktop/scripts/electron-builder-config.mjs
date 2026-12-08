@@ -110,6 +110,7 @@ export function createElectronBuilderConfig(
     appId,
     protocols: [{ name: '织流', schemes: ['dsh'] }],
     extraMetadata: {
+      author: { name: '织流' },
       dshDesktopAppId: appId,
       dshDesktopUpdateChannel: update?.channel ?? 'nightly',
       ...(policy === undefined ? {} : { dshMandatoryUpdatePolicy: policy }),
