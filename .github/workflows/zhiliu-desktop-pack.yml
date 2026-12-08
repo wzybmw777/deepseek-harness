@@ -72,7 +72,13 @@ jobs:
           git -C $ws remote remove origin 2>$null
           git -C $ws remote add origin https://github.com/${{ github.repository }}.git
           git -C $ws fetch --depth 1 --no-tags origin ${{ github.sha }}
+          if ($LASTEXITCODE -ne 0) { throw "git fetch failed ($LASTEXITCODE)" }
           git -C $ws checkout -f --detach ${{ github.sha }}
+          if ($LASTEXITCODE -ne 0) { throw "git checkout failed ($LASTEXITCODE)" }
+          # PowerShell 不会因原生命令非零退出而失败，必须自己断言 HEAD，否则会静默打旧代码
+          $head = (git -C $ws rev-parse HEAD).Trim()
+          Write-Host "HEAD=$head want=${{ github.sha }}"
+          if ($head -ne '${{ github.sha }}') { throw "HEAD mismatch: $head != ${{ github.sha }}" }
           git -C $ws log --oneline -1
 
       - name: 生成 .env.windows（Git ignored，打包必需）
