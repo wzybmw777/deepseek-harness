@@ -1,6 +1,6 @@
 {
   "name": "@deepseek-ai/dsh-desktop",
-  "description": "Electron desktop shell for a bundled dsh runtime and external plugins",
+  "description": "织流客户端 · 安全远程访问你的工作台",
   "version": "0.2.2-rc.1",
   "private": true,
   "license": "MIT",
