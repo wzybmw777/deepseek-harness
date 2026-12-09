@@ -89,6 +89,13 @@ let shuttingDown = false
  * development restart command. The installer handoff has its own before-quit branch.
  */
 let skipQuitConfirmation = false
+// ZHL_DSH_HOME_ISOLATION: 织流默认使用自己的 DSH_HOME，避免与同机安装的 DSH NEXT
+// 共用 ~/.dsh 而抢 profiles/desktop、sessions 和 Remote 设备身份。
+// 显式设置了 DSH_HOME 时尊重外部设置（便于测试和多开）。
+if (process.env.DSH_HOME === undefined || process.env.DSH_HOME === '') {
+  process.env.DSH_HOME = join(app.getPath('userData'), 'dsh-home')
+}
+
 let windowsLanguage: string | undefined = readDesktopLocaleCache(app.getPath('userData'))
 /**
  * Whether the backend has reached ready: false until the first ready, back to
@@ -1290,7 +1297,7 @@ async function main(): Promise<void> {
   const applicationIconPath = development ? join(app.getAppPath(), 'resources', 'icon-windows.png')
     : join(process.resourcesPath, 'icon.png')
   app.setAboutPanelOptions({
-    applicationName: 'DeepSeek Harness',
+    applicationName: '织流',
     applicationVersion: app.getVersion(),
     // The release has no separate build number; omit Electron's bundle version.
     version: '',
