@@ -17,6 +17,11 @@ on:
   push:
     tags:
       - 'zhiliu-v*'
+    branches:
+      - master
+    paths:
+      - 'apps/desktop/**'
+      - '.github/workflows/zhiliu-desktop-pack.yml'
 
 concurrency:
   group: zhiliu-desktop-pack-${{ github.ref }}
